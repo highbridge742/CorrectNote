@@ -256,6 +256,11 @@ def _homophone_tie(text, other):
     for t in tokenize(other):
         if not (t.start < j2 and j1 < t.end) or t.pos != '名詞' or not _strong(t.surface) or not t.reading:
             continue
+        if (len(t.surface) == 1 and os.environ.get('CN_RECONVERT_HOMO_COMPOUND') != '0'
+                and ((t.start > j1 and _kanji(other[t.start - 1])) or (t.end < j2 and _kanji(other[t.end])))):
+            # 直した漢字の並びの中の1字（請求｜書 の 書）は、並び全体で1つの語。1字だけの同じ読みの字（初・署）と
+            # 比べない（2026-11-26 補正担当・bench hand_shift-52）。CN_RECONVERT_HOMO_COMPOUND=0 で前のまま
+            continue
         rd = _hira(t.reading)
         mine = _rank(t.surface)
         if mine > COMMON:
@@ -2065,6 +2070,68 @@ def _inflection_kana(line, span):
             and any('一' <= c <= '鿿' for c in hit[0].surface) and getattr(hit[0], 'has_reading', True))
 
 
+def _fix_backed(done, s, e, other):
+    """IME の選び違いで直してよいか（2026-11-30 補正担当・写しアプリの比べ: 貼り付けた文の 補語→保護・異同→移動・
+    形態素→髪形、箇条書き→箇条書）。
+    1. 替わる所が同じ漢字の組の送り仮名の違いだけなら直さない（同じ語の書き方の違いで、選び違いではない）。
+    2. その語に打った読みの記録（確定の記録か、表記ごとに覚えた打った読み）が無ければ直さない（IME で選んだ証が無い）。
+    CN_RECONVERT_FIX_BACKED=0 で前のまま。"""
+    if os.environ.get('CN_RECONVERT_FIX_BACKED') == '0':
+        return True
+    try:
+        ops = [o for o in difflib.SequenceMatcher(None, done, other, autojunk=False).get_opcodes() if o[0] != 'equal']
+        if not ops:
+            return True
+        a, b = ops[0][1], ops[-1][2]
+        c, d = ops[0][3], ops[-1][4]
+        ks, kd = {ch for ch in done[a:b] if _kanji(ch)}, {ch for ch in other[c:d] if _kanji(ch)}
+        if not ks and not kd and all('ぁ' <= ch <= 'ゖ' for ch in done[a:b] + other[c:d]):
+            # かなの送りだけを足し引きした（漢字は替わらない）
+            return False
+        if ks == kd and ks:
+            return False
+        # 替える表記が同じ行にもう在る（いどう（移動、異同…）の同じ読みの語を並べた行）なら直さない
+        if other[c:d] and other[c:d] in done:
+            return False
+        # 2. の打った読みの記録を求めるのは既定でしない（2026-12-01 うにの誤変換タブ: 記録の無い行の語の切れ目から崩れた
+        # 形が直らなくなった）。CN_RECONVERT_FIX_BACKED_RECORD=1 で求める
+        if os.environ.get('CN_RECONVERT_FIX_BACKED_RECORD') == '1' \
+                and _record_reading(done, s, e, _active_record()) is None:
+            return False
+        # 記録が無い語は、元の所の語の品詞（接頭・接尾を除く）が替わる時だけ直す（皆｜彷徨｜う の 名詞＋助動詞 →
+        # 様用: 語の切れ目から崩れた形）。名詞を同じ品詞の名詞に替えるだけ（会議→快技 のような同じ品詞の替え）は、
+        # 打った人が選んだ語かもしれないので直さない（2026-12-01 写しの初期状態の比べ）。CN_RECONVERT_FIX_BACKED_POS=0 で前のまま
+        if (os.environ.get('CN_RECONVERT_FIX_BACKED_POS') != '0'
+                and _record_reading(done, s, e, _active_record()) is None):
+            from morphology import tokenize
+            skip = ('接頭詞', '記号')
+            def kinds(text, x, y):
+                return {t.pos for t in tokenize(text) if t.start < y and x < t.end and t.pos not in skip
+                        and not str(t.pos_sub or '').startswith('接尾')}
+            # 替わる所に掛かる語の全体（オン｜マウス の マウス も）で比べる
+            hit = [t for t in tokenize(done) if t.start < max(b, a + 1) and a < t.end]
+            x = min([t.start for t in hit] + [a])
+            y = max([t.end for t in hit] + [b])
+            if kinds(done, x, y) == kinds(other, x, y + (d - c) - (b - a)):
+                return False
+        return True
+    except Exception:
+        return True
+
+
+def _kata_run_piece(line, org):
+    """紫にしようとする所が片仮名だけで、すぐ前か後ろにも片仮名が続く（オン｜マウス）なら、片仮名の複合語の切れ端。
+    珍しさは切れ端で測ったもので、語そのものの珍しさではない（2026-12-03 うにの誤判定タブ）。
+    CN_RECONVERT_KATA_RUN=0 で前のまま"""
+    if os.environ.get('CN_RECONVERT_KATA_RUN') == '0':
+        return False
+    a, b = org
+    kata = lambda c: 'ァ' <= c <= 'ヺ' or c == 'ー'
+    if not (0 <= a < b <= len(line)) or not all(kata(c) for c in line[a:b]):
+        return False
+    return (a > 0 and kata(line[a - 1])) or (b < len(line) and kata(line[b]))
+
+
 def _repair_line_ime(line, result, input_method='kana', decided=()):
     if not isinstance(result, dict):
         return result
@@ -2111,6 +2178,10 @@ def _repair_line_ime(line, result, input_method='kana', decided=()):
                 org = (s - i1 + j1, e - i1 + j1)
         if org is None or any(x < org[1] and org[0] < y for x, y in list(decided or ())):
             continue
+        if other and not fixed and not _fix_backed(done, s, e, other):
+            # 打った記録の無い語（貼り付けた文の 補語・異同）や、送り仮名だけの違い（箇条書き→箇条書）は直さない（紫も
+            # 付けない: 紫にすると、今まで後の段が直しを戻して何も付かなかった正しい文に紫が出た）
+            continue
         if other and not fixed:
             ops = [o for o in difflib.SequenceMatcher(None, done, other, autojunk=False).get_opcodes() if o[0] != 'equal']
             new = done[:ops[0][1]] + other[ops[0][3]:ops[-1][4]] + done[ops[-1][2]:]
@@ -2120,6 +2191,8 @@ def _repair_line_ime(line, result, input_method='kana', decided=()):
             if _inflection_kana(line, org):
                 continue
             if _same_class_in_line(line, org):
+                continue
+            if _kata_run_piece(line, org):
                 continue
             odd_add.append(org)
     if not odd_add and new == done:

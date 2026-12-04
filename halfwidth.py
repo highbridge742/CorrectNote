@@ -778,7 +778,12 @@ ROMAJI_TO_KANA = {
     'thi': 'てぃ', 'dhi': 'でぃ', 'dhu': 'でゅ',
     'wi': 'うぃ', 'we': 'うぇ',
     'tsa': 'つぁ', 'tse': 'つぇ', 'tso': 'つぉ',
-    'vu': 'ヴ',
+    'vu': 'ゔ',     # 平仮名（2026-11-26 案・romaji_table と同じ）
+    # 小さい字・n'・xn（標準の Microsoft IME の表・romaji_table と同じ。ca・qu などの英語とぶつかる綴りは足さない）
+    'xtu': 'っ', 'ltu': 'っ', 'xtsu': 'っ', 'ltsu': 'っ',
+    'xya': 'ゃ', 'lya': 'ゃ', 'xyu': 'ゅ', 'lyu': 'ゅ', 'xyo': 'ょ', 'lyo': 'ょ', 'xwa': 'ゎ', 'lwa': 'ゎ',
+    'xka': 'ゕ', 'lka': 'ゕ', 'xke': 'ゖ', 'lke': 'ゖ', "n'": 'ん', 'xn': 'ん',
+    'va': 'ゔぁ', 'vi': 'ゔぃ', 've': 'ゔぇ', 'vo': 'ゔぉ', 'ye': 'いぇ',
     # --- 2文字 ---
     'ka': 'か', 'ki': 'き', 'ku': 'く', 'ke': 'け', 'ko': 'こ',
     'sa': 'さ', 'si': 'し', 'su': 'す', 'se': 'せ', 'so': 'そ',
@@ -823,6 +828,13 @@ def romaji_to_kana(text):
     n = len(s)
     converted = 0
     target = 0
+    # 2026-11-27: ローマ字の読み方の型（romaji_ime の設定）が nn の後の母音・y に n を1つ回す型なら、そのとおりに読む
+    # （romaji_table.NN_MODE・今はどの型も 'single' なので答えは変わらない）
+    try:
+        import romaji_table as _rt
+        _carry = getattr(_rt.profile_table(), 'nn', 'single') == 'carry'
+    except Exception:
+        _carry = False
 
     while i < n:
         ch = s[i]
@@ -836,6 +848,12 @@ def romaji_to_kana(text):
         if (i + 1 < n and ch == s[i + 1] and ch.isalpha()
                 and ch not in 'aiueon'):
             out.append('っ')
+            converted += 1
+            i += 1
+            continue
+
+        if _carry and s.startswith('nn', i) and i + 2 < n and s[i + 2] in 'aiueoy':
+            out.append('ん')
             converted += 1
             i += 1
             continue
@@ -1149,6 +1167,9 @@ def has_zenkaku_ascii(text):
 KANA_TO_ROMAJI = {}
 for _r, _k in sorted(ROMAJI_TO_KANA.items(), key=lambda x: len(x[0])):
     KANA_TO_ROMAJI.setdefault(_k, _r)
+# ん は nn に戻す（2026-11-26 案・AI分析 11-25 版 FABLE「全角の英字に混ざったかな」: n に戻すと、次の母音と組んで ｋａんａ が
+# かな になっていた。IME が ん にした所は、続く字と組まない）
+KANA_TO_ROMAJI['ん'] = 'nn'
 
 
 def normalize_zenkaku_input(text):

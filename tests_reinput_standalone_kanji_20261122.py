@@ -51,7 +51,10 @@ class Standalone(unittest.TestCase):
         # 02:51Z うにさん「実際にどのキーを押したかという情報から、平仮名にしてください」（CN_REINPUT_FROM_KEYS）
         keys = tuple((k, i) for i, k in enumerate('eat@4b@h'))                        # い ち か゛ う こ゛ く
         rec = NS(start=0, end=4, surface='一が動く', reading='いつがうごく', strokes=keys, shifts=())
-        self.assertEqual(make([rec]).reading_of(1, 0, '一'), 'いち')                 # 打ったキーのかなを最優先
+        # 2026-11-25 21:37Z うにさんの指定: 打ったキーの読み（いち）が IME の読み（いつ）と食い違う時は、字数が同じでも IME の読み
+        self.assertEqual(make([rec]).reading_of(1, 0, '一'), 'いつ')
+        with mock.patch.dict(os.environ, {'CN_REINPUT_PREFER_IME': '0'}):
+            self.assertEqual(make([rec]).reading_of(1, 0, '一'), 'いち')             # 前の形: 打ったキーのかなを最優先
         with mock.patch.dict(os.environ, {'CN_REINPUT_FROM_KEYS': '0'}):
             self.assertEqual(make([rec]).reading_of(1, 0, '一'), 'いつ')             # 前の形: IME の読み
         # 打ち直し（BackSpace は記録で見分けられない）で字数が合わない時は IME の読み
@@ -63,7 +66,9 @@ class Standalone(unittest.TestCase):
         keys3 = tuple((k, i) for i, k in enumerate('eaz')) + ((stroke_keys.NonChar('BackSpace'), 3),) + \
             tuple((k, 4 + i) for i, k in enumerate('t@4b@h'))
         rec3 = NS(start=0, end=4, surface='一が動く', reading='いつがうごく', strokes=keys3, shifts=())
-        self.assertEqual(make([rec3]).reading_of(1, 0, '一'), 'いち')                # い ち つ BS か゛ う こ゛ く → いちがうごく
+        self.assertEqual(make([rec3]).reading_of(1, 0, '一'), 'いつ')                # 同じ: IME の読みと食い違うので IME の読み
+        with mock.patch.dict(os.environ, {'CN_REINPUT_PREFER_IME': '0'}):
+            self.assertEqual(make([rec3]).reading_of(1, 0, '一'), 'いち')            # い ち つ BS か゛ う こ゛ く → いちがうごく
 
     def test_typed_kana_from_keys(self):
         import typed_kana as T

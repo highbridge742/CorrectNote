@@ -158,20 +158,39 @@ def doubtful(line, rd, memo=None, out_text=None):
         if os.environ.get('CN_RIVAL_TYPED') != '0' and not any(q in line[pa:pb] for q in '゛゜'):
             t = rd[:qa] + line[pa:pb] + rd[qb:]
             ct = _cost(t, memo)
-            if t != chosen and ct is not None and ct < c0 + MARGIN:
+            if t != chosen and ct is not None and ct < c0 + MARGIN and _surface_close(line, line, a, b, c, d, rd):
                 out.append((a, max(b, a + 1)))
                 continue
         for t in _rivals(line, a, b):
             if any(q in t[max(0, a - 2):b + 2] for q in '゛゜'):
                 continue
+            surf = t
             t = rd[:qa] + t[pa:pb] + rd[qb:]
             if t == chosen or (os.environ.get('CN_RIVAL_PARTICLE_SWAP') != '0' and _particle_swap(chosen, t)):
                 continue
             ct = _cost(t, memo)
-            if ct is not None and ct < c0 + MARGIN:
+            if ct is not None and ct < c0 + MARGIN and _surface_close(line, surf, a, b, c, d, rd):
                 out.append((a, max(b, a + 1)))
                 break
     return out
+
+
+def _surface_close(line, rival, a, b, c, d, rd):
+    """書いた形の並びの費用（morphology.path_cost）でも、別の形 rival が採った形（打った行のその所だけ採った読みに
+    替えた行）より -MARGIN 以上重くないか。読みの格子だけでは しましょう と しまじゅう が並んだ（2026-11-26 補正担当:
+    tests_last_keystroke_20261016 の 明日しましゅう）。書いた形ではっきり負ける形は迷いに数えない。
+    測れない時は真（今まで通り迷いと見る）。CN_RIVAL_SURFACE=0 で前のまま"""
+    if os.environ.get('CN_RIVAL_SURFACE') == '0':
+        return True
+    try:
+        from morphology import path_cost
+        chosen = line[:a] + rd[c:d] + line[b:]
+        c1, c2 = path_cost(chosen), path_cost(rival)
+    except Exception:
+        return True
+    if c1 is None or c2 is None:
+        return True
+    return c2 < c1 - MARGIN
 
 
 def _map_spans(out_text, line, spans):

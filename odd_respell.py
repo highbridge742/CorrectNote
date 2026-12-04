@@ -553,6 +553,11 @@ def _stray_mark_repair(line, result, run, store, dict_index, context_vec, decide
         for key in ('odd_spans', 'unsure_spans'):
             keep = []
             for sp in (out.get(key) or ()):
+                if (base == line and sp[0] < max(e, i + 2) and s < sp[1]
+                        and os.environ.get('CN_STRAY_MARK_DROP_WIDENED') != '0'):
+                    # 広げて読み直した所（しへら゛ → 調べ）と ゛ のすぐ後ろの字に掛かる前の段の紫は、読み直しで済んだので消す（_to_done が
+                    # 直した語の途中に写していた: 2026-11-26 補正担当・試験 tests_split_c の 辞書でしへら゛る）
+                    continue
                 m = _to_done(base, new_text, sp[0], sp[1])
                 if m is None:
                     continue
@@ -726,8 +731,14 @@ def _aligned(done, a, b, typed, r):
         back += len(rds[j - 1])
         j -= 1
     out = []
+    wjs = (0, 1)
+    if (os.environ.get('CN_RESPELL_ALIGN_VERB') != '0' and j + 1 < len(toks) and toks[j + 1].pos == '動詞'
+            and any(_kanji(c) for c in toks[j + 1].surface)):
+        # 1つ後ろの語が漢字の動詞（で｜来ました の 来）なら、その動詞まで広げた形も（打ち違いで前の語が崩れると、IME は
+        # 続く読み でき を で｜来 と切って変換する・2026-11-26 補正担当）。CN_RESPELL_ALIGN_VERB=0 で前のまま
+        wjs = (0, 1, 2)
     for wi in (0, 1):
-        for wj in (0, 1):
+        for wj in wjs:
             x, y = max(0, i - wi), min(len(toks), j + wj)
             if x >= y:
                 continue
@@ -767,7 +778,36 @@ def _line_reading(text):
     from morphology import tokenize
     # 行の IME の逆変換の読み（IME がこの行を出した読み: 的買い を まとがい）が在ればそれを先に。解析の読み（てきかい）
     # で測ると、打ち違いの戻しを「行の読みを大きく替える直し」と見誤る（2026-11-09 手分けA）。CN_RESPELL_IME_REVERSE=0
-    if os.environ.get('CN_RESPELL_IME_REVERSE') != '0' and text:
+    # 浮いた ゛゜ はかな入力では1打（そのキー）。IME の逆変換はこれを語（まる・てんてん）として読むので、交じる行は
+    # 解析の読み（字のまま）で測る（2026-12-02 PC の IME の記録: 浮いた ゜ の行の直しを3打以上の替えと見て戻していた・
+    # CN_RESPELL_IME_REVERSE_MARK=0 で前のまま）
+    mark = ('\u309b' in text or '\u309c' in text) and os.environ.get('CN_RESPELL_IME_REVERSE_MARK') != '0'
+    if mark and os.environ.get('CN_RESPELL_IME_REVERSE') != '0':
+        # 逆変換の語ごとに、浮いた ゛゜ だけの語はその字のまま、ほかは IME の読み（名へら゛手 → なへら゛て）
+        try:
+            import ime_reconvert as _ir
+            rw = _ir._IME_REVERSE.get(text)
+        except Exception:
+            rw = None
+        if rw:
+            phon, words = rw
+            ws = sorted(words, key=lambda w: w[0])
+            if ws and ws[0][0] == 0 and ws[-1][1] == len(text) and all(ws[k][1] == ws[k + 1][0] for k in range(len(ws) - 1)):
+                parts = []
+                for w in ws:
+                    src = text[w[0]:w[1]]
+                    if src and all(c in '\u309b\u309c' for c in src):
+                        parts.append(src)
+                    elif any(c in '\u309b\u309c' for c in src):
+                        parts = None
+                        break
+                    else:
+                        parts.append(_hira(phon[w[2]:w[3]]))
+                if parts:
+                    r = ''.join(parts)
+                    if all('ぁ' <= c <= 'ゖ' or c in 'ー\u309b\u309c' for c in r):
+                        return r
+    if os.environ.get('CN_RESPELL_IME_REVERSE') != '0' and text and not mark:
         try:
             import ime_reconvert as _ir
             r = _ir.ime_reverse_reading(text, 0, len(text))
@@ -1157,6 +1197,24 @@ def _adds_far_edit(done, best, t):
     return True
 
 
+def _he_without_verb(text):
+    """行に、後ろ（の を除く）に動詞の無い格助詞の へ が在るか（東京へ行く・東京へのお土産 は無い）。"""
+    try:
+        from morphology import tokenize
+        toks = list(tokenize(text))
+    except Exception:
+        return False
+    for k, t in enumerate(toks):
+        if t.surface != 'へ' or t.pos != '助詞' or not str(t.pos_sub or '').startswith('格助詞'):
+            continue
+        rest = toks[k + 1:]
+        if rest and rest[0].surface == 'の':
+            continue
+        if not any(x.pos == '動詞' for x in rest) and any(x.pos != '記号' for x in rest):
+            return True
+    return False
+
+
 def _pick(seen, margin=MARGIN):
     """一番が紫なしで、二番と margin 以上離れていれば (行, 費用)。
     一番が戻しのまま（補正し直しで替わらない）なら、補正し直しでさらに替わった形（戻しの上にもう1か所の直しが重なる）
@@ -1166,6 +1224,12 @@ def _pick(seen, margin=MARGIN):
         return None
     further = getattr(seen, 'further', ())
     ranked = sorted(seen.items(), key=lambda x: x[1][0])
+    if len(ranked) >= 2 and os.environ.get('CN_PICK_HE_VERB') != '0':
+        # 格助詞の へ（行き先）は後ろに動詞の述語が要る。後ろに動詞の無い へ の形（面談へ午後からです）は、並ぶ形の
+        # 片方だけなら外す（2026-11-26 補正担当: bench の 面談ｈｗ で は と へ が並び、へ を採っていた）。CN_PICK_HE_VERB=0 で前のまま
+        bad = {x[0] for x in ranked if _he_without_verb(x[0])}
+        if bad and len(bad) < len(ranked):
+            ranked = [x for x in ranked if x[0] not in bad]
     best, (cost, ok) = ranked[0]
     if not ok and os.environ.get('CN_PICK_SAME_READING_OK') != '0':
         # 一番が紫の残る形（稀な語の置き違い: 来襲）でも、同じ読みで紫の残らない形（来週）が在れば、打った読みは同じで
@@ -1547,6 +1611,11 @@ def _kanji_back(line, fixed):
         if len(cover) != 1 or cover[0].pos != '名詞' or not _is_hira(cover[0].surface) or len(cover[0].surface) < 2:
             continue
         t = cover[0]
+        if (str(t.pos_sub or '').startswith(('接尾:助動詞語幹', '非自立', '特殊'))
+                and os.environ.get('CN_KANJI_BACK_SUFFIX') != '0'):
+            # 接尾・非自立の名詞（降り｜そう だ: 様態の そう）は、前の語に付く かな の語で、漢字の名詞（総）にしない
+            # （2026-11-26 補正担当: bench の 降り楚洲だから が 降り総だから になっていた）。CN_KANJI_BACK_SUFFIX=0 で前のまま
+            continue
         faces = sorted((R._rank(f), f) for f in R._dict_faces(t.surface, 6)
                        if f and all(_kanji(c) for c in f))
         if not faces or faces[0][0] > 530 or (len(faces) > 1 and faces[1][0] - faces[0][0] < KANJI_BACK_GAP):
@@ -1711,6 +1780,8 @@ def _bad_join(done, fixed):
                 and ((x.surface in ('が', 'を') and y.surface in ('の', 'が', 'を', 'に'))
                      or (x.surface == 'に' and y.surface in ('が', 'を')))):
             return True
+    if _ra_special_join(toks, lo, hi):
+        return True
     # 行の終わりの「終止形の動詞＋形容詞」（降る良い）: 動詞の終止形は形容詞に続かない
     if len(toks) >= 2:
         tail = [t for t in toks if t.pos != '記号']
@@ -1719,6 +1790,83 @@ def _bad_join(done, fixed):
             if (x.pos == '動詞' and (getattr(x, 'infl_form', '') or '') == '基本形' and y.pos == '形容詞'
                     and (y.pos_sub or '') == '自立' and y.end >= lo and x.start <= hi):
                 return True
+    return False
+
+
+_RA_SPECIAL = ('下さる', 'くださる', 'なさる', 'いらっしゃる', 'おっしゃる', 'ござる')
+
+
+def _ra_special_join(toks, lo, hi):
+    """敬語の ラ行特殊の動詞（下さる・なさる・いらっしゃる・おっしゃる・ござる）の い の形（下さい）は、ます の前か
+    命令の形でだけ使う。い の形のすぐ後ろに ます 以外の語（下さいた・なさいて）が続くつながりは無い（過去は 下さった）。
+    1打の戻しで くださつい → くださいた（入れ替え）が くださ｜い（つ を抜いた形）より軽く並んでいた（2026-11-26 補正担当）。
+    CN_BAD_JOIN_RA_SPECIAL=0 で前のまま。"""
+    if os.environ.get('CN_BAD_JOIN_RA_SPECIAL') == '0':
+        return False
+    for x, y in zip(toks, toks[1:]):
+        if y.end < lo or x.start > hi:
+            continue
+        if (x.pos == '動詞' and (x.base_form or '') in _RA_SPECIAL and (x.surface or '').endswith('い')
+                and y.pos != '記号' and not (y.surface or '').startswith('ま')):
+            return True
+    return False
+
+
+def _ra_special_bad(done, fixed):
+    """fixed の直した所に _ra_special_join のつながりができたか。"""
+    try:
+        from morphology import tokenize
+    except Exception:
+        return False
+    ops = [o for o in difflib.SequenceMatcher(None, done, fixed, autojunk=False).get_opcodes() if o[0] != 'equal']
+    if not ops:
+        return False
+    lo, hi = min(o[3] for o in ops), max(o[4] for o in ops)
+    try:
+        return _ra_special_join(list(tokenize(fixed)), lo, hi)
+    except Exception:
+        return False
+
+
+def _verb_after_run(field, rb):
+    """field[rb] から漢字1字で始まる動詞（来ました の 来）が続けば、その動詞と後ろの平仮名の並びの終わりを返す。"""
+    if rb >= len(field) or not _kanji(field[rb]) or (rb + 1 < len(field) and _kanji(field[rb + 1])):
+        return None
+    try:
+        from morphology import tokenize
+        toks = list(tokenize(field))
+    except Exception:
+        return None
+    if not any(t.start == rb and t.pos == '動詞' for t in toks):
+        return None
+    e = rb + 1
+    while e < len(field) and 'ぁ' <= field[e] <= 'ゖ':
+        e += 1
+    return e if e > rb + 1 else None
+
+
+def _aux_reread(done, fixed):
+    """直した所のすぐ後ろの、字の変わらない助動詞（ら｜まし｜ます の まし）が、直した行では自立の動詞（に｜まし: 増す）に
+    読み替わったか。1打の戻しが前の語の切れ目を替えて、残した字の役目まで別の語にした形で、打ち違いの説明にならない
+    （2026-11-27 補正担当 bench two_same_word-61: 五輪らまします → 五輪にまします）。CN_RESPELL_AUX_REREAD=0 で前のまま"""
+    if os.environ.get('CN_RESPELL_AUX_REREAD') == '0':
+        return False
+    try:
+        from morphology import tokenize
+        ops = [o for o in difflib.SequenceMatcher(None, done, fixed, autojunk=False).get_opcodes() if o[0] != 'equal']
+        if not ops:
+            return False
+        i2, j2 = ops[-1][2], ops[-1][4]
+        before = {t.start - i2: t for t in tokenize(done) if t.start >= i2}
+        for t in tokenize(fixed):
+            if t.start < j2 or t.start > j2 + 1:
+                continue
+            o = before.get(t.start - j2)
+            if (o is not None and o.surface == t.surface and o.pos == '助動詞' and t.pos == '動詞'
+                    and (t.pos_sub or '') == '自立'):
+                return True
+    except Exception:
+        return False
     return False
 
 
@@ -2118,6 +2266,46 @@ def _key_edits(x, y):
     return prev[-1]
 
 
+PARTICLE_GAIN = 1500   # 助詞のかな1字だけの替え（まで → ので）で、軽くなる幅がこれ以上
+
+
+def _particle_one_key(done, a, b, pre, base, run, other_odd=(), typed=False):
+    """紫の所の1打の戻しの一番が、かな1字だけを替えて助詞の語を別の助詞の語にした形（疲れていた｜まで → ので）で、
+    PARTICLE_GAIN 以上軽く、二番より MARGIN 以上軽く、補正し直しても紫が残らないなら、その行。助詞の替えは
+    語の費用の差が小さく SCREEN に届かないが、紫の所の不自然さを説明する（2026-11-26 補正担当・うにの打鍵の記録）。
+    CN_RESPELL_PARTICLE_ONE=0 で前のまま"""
+    if os.environ.get('CN_RESPELL_PARTICLE_ONE') == '0' or not pre:
+        return None
+    try:
+        from morphology import tokenize
+        c0, t0 = pre[0][0], pre[0][1]
+        if base - c0 < PARTICLE_GAIN:
+            return None
+        rest = [c for c, t, _r in pre[1:] if t != t0]
+        if rest and rest[0] - c0 < MARGIN:
+            return None
+        if len(t0) != len(done):
+            return None
+        diff = [k for k in range(len(done)) if done[k] != t0[k]]
+        if len(diff) != 1 or not (a <= diff[0] < b):
+            return None
+        k = diff[0]
+        hira = lambda ch: 'ぁ' <= ch <= 'ゖ'
+        if not (hira(done[k]) and hira(t0[k])):
+            return None
+        new_tok = next((t for t in tokenize(t0) if t.start <= k < t.end), None)
+        old_tok = next((t for t in tokenize(done) if t.start <= k < t.end), None)
+        if new_tok is None or old_tok is None or new_tok.pos != '助詞' or old_tok.pos != '助詞':
+            return None
+        seen = _judge(done, a, b, [t0], run, other_odd, typed)
+        v = seen.get(t0)
+        if not v or not v[1]:
+            return None
+        return t0
+    except Exception:
+        return None
+
+
 def _choose(done, a, b, rds, run, store, dict_index, context_vec, other_odd=(), typed=False):
     """(直した行) か None。other_odd: 同じ行のほかの紫（done の位置）。そこに残る紫は数えない。
 
@@ -2151,12 +2339,18 @@ def _choose(done, a, b, rds, run, store, dict_index, context_vec, other_odd=(), 
     ldrop = _letter_drop_candidate(done, a, b)
     if ldrop is not None and all(t != ldrop[1] for _c, t, _r in pre):
         pre = sorted(pre + [ldrop])
+    if os.environ.get('CN_BAD_JOIN_RA_SPECIAL') != '0':
+        # 続かない敬語の形（下さいた）の候補は並べない。後で捨てると、それに負けた正しい形（下さい）まで紫に残る
+        pre = [p for p in pre if not _ra_special_bad(done, p[1])]
     # 漢字を置いた時点で一番軽い形でも元の行より SCREEN（＝GAIN）軽くならなければ、補正し直しても直す形にはまず
     # ならない（雲の紫の行 65 か所で、直った所はどれも置いた時点で 9,000 以上軽かった）。補正し直しの前に見送る
     need = min(GAIN, GAIN_SHARE * base)
     if not pre:
         return None
     if base - pre[0][0] < min(SCREEN, need):
+        got_p = _particle_one_key(done, a, b, pre, base, run, other_odd, typed)
+        if got_p is not None:
+            return got_p
         return _two_only(done, a, b, pre, tried, base, run, store, dict_index, context_vec, other_odd, typed)
     # 同じ行になった候補は1度だけ補正し直す（PC で紫1か所 6回×約3秒 掛かった・2026-11-01）
     texts = list(dict.fromkeys(t for _c, t, _r in pre[:TOP]))
@@ -2863,6 +3057,35 @@ def _off_mark(field, fixed, fa, fb):
     return b <= fa or fb <= a
 
 
+def _final_check_ok(line, fixed, ops, store, dict_index):
+    """紫の所の読み直しの書き換えも、ほかの直しと同じ共通の最終検査（corrector._check_replacement）を通す（適用点を
+    1つでも迂回させると守りの門を素通りする。2026-11-26 補正担当: tests_ime_one_key の 共通の最終検査の試験）。
+    CN_RESPELL_FINAL_CHECK=0 で前のまま。"""
+    if os.environ.get('CN_RESPELL_FINAL_CHECK') == '0' or store is None:
+        return True
+    try:
+        import corrector
+        tk = corrector.make_tokenizer(store)
+        for _tag, i1, i2, j1, j2 in ops:
+            accepted, _reason = corrector._check_replacement(line, (i1, i2, fixed[j1:j2], '紫の所の打ち違い'),
+                                                             store, tk, dict_index, ime_purple_proof=True)
+            # キーの段（シフト）を見る門は、紫の所の1打の戻し（へんじほ→返事を）を止めた（2026-11-26 補正担当・
+            # うに 写しアプリの報告）。CN_RESPELL_FINAL_PROOF=0 で前のまま
+            if (accepted is None and _reason == 'original_key_shift_state'
+                    and os.environ.get('CN_RESPELL_FINAL_PROOF') != '0'):
+                continue
+            if accepted is None and _reason not in _KEY_UNIT_REASONS:
+                return False
+    except Exception:
+        return True
+    return True
+
+
+# 字の数・混ぜ書き・連体詞を見る門は、キーの単位の読み直し（べきんょう→勉強・じょうだん→冗談: 字数が変わるのが当たり前。
+# ええ鼻→大きな: 直した形が連体詞）には当てない（2026-11-26 補正担当: bench・試験でこの3つの門だけが正しい直しを止めた）
+_KEY_UNIT_REASONS = ('length_delta', 'native_mixed_kana_word', 'completed_adnominal_modifier')
+
+
 def _detail(cur, fixed):
     p = 0
     while p < min(len(cur), len(fixed)) and cur[p] == fixed[p]:
@@ -3111,6 +3334,13 @@ def repair_line(line, result, run, store, dict_index, context_vec=None, decided=
         out = _inner_delete_guard(result, _typed_words_guard(result, out, line), line)
         out = _long_mark_word_guard(result, out, line)
         out = _kana_word_reading_guard(result, out, line)
+        out = _compound_kun_guard(result, out, line)
+        out = _small_vowel_extra_guard(result, out, line)
+        out = _same_reading_list_guard(result, out, line)
+        if (isinstance(out, dict) and out is not result and isinstance(result, dict)
+                and (result.get('corrected') or line) == line and (out.get('corrected') or line) != line
+                and _aux_reread(line, out.get('corrected'))):
+            out = result
         if RANK_STATS_ON and depth == 0:
             # 候補の行を補正に通す中で呼ばれた読み直し（入れ子）は数えない。数えるのは打った行の読み直しだけ
             try:
@@ -3123,6 +3353,68 @@ def repair_line(line, result, run, store, dict_index, context_vec=None, decided=
         _LINE_MEMO.rank_depth = depth
         if outer is None:
             _LINE_MEMO.lattice = None
+
+
+_SMALL_VOWELS = str.maketrans('ぁぃぅぇぉ', 'あいうえお')
+
+
+def _same_reading_list_guard(result, out, line):
+    """読み直しが漢字だけの語（諫止）を読みの違う語（隠し）に替えたが、同じ行にその語と同じ読みの漢字の語がほかに2つ以上
+    ある（監視・環視・冠詞 … みな かんし）なら、行はその読みの語を並べたもので、読みは打ったとおり。替えない（紫は
+    残る。2026-11-30 補正担当・写しアプリの全タブ比べ）。CN_RESPELL_SAME_READING_LIST=0 で前のまま。"""
+    try:
+        if os.environ.get('CN_RESPELL_SAME_READING_LIST') == '0' or not isinstance(out, dict) or out is result:
+            return out
+        base = (result.get('corrected') if isinstance(result, dict) else None) or line
+        got = out.get('corrected') or base
+        if got == base:
+            return out
+        import difflib
+        from morphology import tokenize
+        kan = lambda w: bool(w) and all('一' <= c <= '鿿' or c == '々' for c in w)
+        toks = [t for t in tokenize(base) if kan(t.surface) and len(t.surface) >= 2 and t.reading]
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, base, got, autojunk=False).get_opcodes():
+            if tag == 'equal':
+                continue
+            src = [t for t in toks if t.start <= i1 < t.end and i2 <= t.end]
+            if not src:
+                continue
+            rd = src[0].reading
+            same = [t for t in toks if t is not src[0] and t.reading == rd]
+            dst_rd = ''.join(t.reading or t.surface for t in tokenize(got[j1 - (i1 - src[0].start):j2 + (src[0].end - i2)]))
+            if len(same) >= 2 and dst_rd != rd:
+                return result
+    except Exception:
+        return out
+    return out
+
+
+def _small_vowel_extra_guard(result, out, line):
+    """小書きの母音の打ち違い（どうしよぅ: ぅ を並の う に替えれば読める）のある行で、読み直しが その字のほかの字まで
+    替えた（どうじよう）なら替えない（紫は残る。迷うなら紫・2026-11-30 補正担当・作った文）。小書きの母音を並にした行が
+    解析で全部読める（読みの無い語が無い）時だけ。CN_RESPELL_SMALL_VOWEL_EXTRA=0 で前のまま。"""
+    try:
+        if (os.environ.get('CN_RESPELL_SMALL_VOWEL_EXTRA') == '0' or not isinstance(out, dict) or out is result
+                or not any(c in 'ぁぃぅぇぉ' for c in line)):
+            return out
+        got = out.get('corrected') or line
+        if got == line:
+            return out
+        # 前の字の母音と長音の形になる小書きだけ（よぅ・せぃ・かぁ: お段＋ぅ・え段＋ぃ・同じ段）。しぉ・もぇ は別の打ち違い
+        long_of = {'あ': 'ぁ', 'い': 'ぃ', 'う': 'ぅ', 'え': 'ぇぃ', 'お': 'ぉぅ'}
+        spots = {i for i, c in enumerate(line) if c in 'ぁぃぅぇぉ' and i > 0
+                 and c in long_of.get(_VOWEL_OF.get(line[i - 1], ''), '')}
+        plain = ''.join(c.translate(_SMALL_VOWELS) if i in spots else c for i, c in enumerate(line))
+        from morphology import tokenize
+        if not all(getattr(t, 'has_reading', True) for t in tokenize(plain) if t.pos != '記号'):
+            return out
+        import difflib
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, plain, got, autojunk=False).get_opcodes():
+            if tag != 'equal' and line[i1:i2].translate(_SMALL_VOWELS) != got[j1:j2]:
+                return result
+        return out
+    except Exception:
+        return out
 
 
 def _ends_on_conjunction(text, j1, j2):
@@ -3310,6 +3602,21 @@ def _typed_words_guard(result, out, line):
             if any(x.pos in ('動詞', '形容詞') and '連用' in str(x.infl_form or '') and x.end == y.start
                    and y.pos in ('名詞', '動詞') for x, y in nb):
                 return out
+            # 前の語との続きが活用の形の合わない続き（なった｜煮: た の後ろに動詞）なら、選んで確定した語の並びではない
+            # （2026-11-27 補正担当 bench one_slip-153）。CN_TYPED_WORDS_CONJ=0 で前のまま
+            if n and os.environ.get('CN_TYPED_WORDS_CONJ') != '0':
+                try:
+                    import last_keystroke as _lk
+                    if (n - 1) in _lk._conjugation_mismatch(all_toks):
+                        return out
+                except Exception:
+                    pass
+            # 未然形の用言のすぐ後ろの名詞（下さ｜対）は、未然形が助動詞にしか続かないので、選んで確定した語の並びではない
+            # （2026-11-26 補正担当: 下さい の い の前に つ を余分に打って つい → 対 と変換された行）。CN_TYPED_WORDS_MIZEN=0 で前のまま
+            if (os.environ.get('CN_TYPED_WORDS_MIZEN') != '0' and n and t.pos == '名詞'
+                    and all_toks[n - 1].pos in ('動詞', '形容詞') and '未然' in str(all_toks[n - 1].infl_form or '')
+                    and all_toks[n - 1].end == t.start):
+                return out
             try:
                 rk = R._rank(t.base_form if t.pos != '名詞' and t.base_form and t.base_form != '*' else t.surface)
             except Exception:
@@ -3374,6 +3681,55 @@ def _lone_kanji_noun_guard(result, out, line):
         if any(t.pos in ('動詞', '形容詞') and t.start < j2 and j1 < t.end for t in tokenize(after)):
             return result
     return out
+
+
+def _compound_kun_guard(result, out, line):
+    """読み直しが、漢字の名詞（2字以上）にすぐ続く・すぐ前に在る漢字1字の名詞だけを替えて、その1字を解析の訓読み
+    （乳 を ちち）から1打違えた読みの字にする直しなら採らない。漢字の並びの中の1字は音読み（人工乳 は じんこうにゅう）で
+    打つのが普通で、訓読みからの打ち違いの見立てには打った読みの裏付けが無い（2026-11-28 補正担当: 正しい文
+    人工乳 → 人工達）。その字に音読みが在る時だけ。CN_RESPELL_COMPOUND_KUN=0 で前のまま。"""
+    if (os.environ.get('CN_RESPELL_COMPOUND_KUN') == '0' or not isinstance(out, dict)
+            or not isinstance(result, dict) or out is result):
+        return out
+    before = result.get('corrected') or line
+    after = out.get('corrected') or line
+    if after == before:
+        return out
+    ops = [o for o in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes() if o[0] != 'equal']
+    if len(ops) != 1 or ops[0][0] != 'replace' or ops[0][2] - ops[0][1] != 1:
+        return out
+    k = ops[0][1]
+    c = before[k]
+    if not _kanji(c):
+        return out
+    try:
+        from morphology import tokenize
+        toks = list(tokenize(before))
+    except Exception:
+        return out
+    hit = [i for i, t in enumerate(toks) if t.start == k and t.end == k + 1]
+    if not hit:
+        return out
+    i = hit[0]
+    t = toks[i]
+    if t.pos != '名詞' or not getattr(t, 'has_reading', False):
+        return out
+
+    def _kanji_noun(u):
+        return (u is not None and u.pos == '名詞' and len(u.surface) >= 2
+                and all(_kanji(x) or x == '々' for x in u.surface))
+    prev = toks[i - 1] if i > 0 and toks[i - 1].end == k else None
+    nxt = toks[i + 1] if i + 1 < len(toks) and toks[i + 1].start == k + 1 else None
+    if not (_kanji_noun(prev) or _kanji_noun(nxt)):
+        return out
+    try:
+        kinds = _onkun().get(c) or {}
+    except Exception:
+        return out
+    rd = _hira(t.reading or '')
+    if kinds.get(rd) != 'kun' or not any(v not in ('kun', 'na') for v in kinds.values()):
+        return out
+    return result
 
 
 KANA_VERB_COMMON = 470   # かなで書いた用言の基本形の、漢字の表記の身近さ（wordfreq の段）がこれ以下なら身近な用言
@@ -3870,6 +4226,17 @@ def _repair_line(line, result, run, store, dict_index, context_vec=None, decided
                     if span2 is not None:
                         fixed = _choose(field, span2[0], span2[1], span2[2], run, store, dict_index, context_vec,
                                         others, _typed_run(field, ra, rb) is not None)
+                if fixed is None and os.environ.get('CN_RESPELL_RUN_VERB') != '0':
+                    # 並びのすぐ後ろが漢字1字で始まる動詞（で｜来ました）なら、その動詞まで含めた読みでも見る。打ち違いで
+                    # 前の語が崩れると、IME は続く読み（でき）を別の切れ目で変換する（で｜来）。紫の所と並びだけでは
+                    # その動詞の読みに届かない（2026-11-26 補正担当 タイピング検査: ができました を かずで｜来ました）。
+                    # CN_RESPELL_RUN_VERB=0 で前のまま
+                    vb = _verb_after_run(field, rb)
+                    if vb is not None and vb - ra <= 12:
+                        span3 = _span_reading(field, ra, vb, dict_index=dict_index)
+                        if span3 is not None:
+                            fixed = _choose(field, span3[0], span3[1], span3[2], run, store, dict_index, context_vec,
+                                            others, _typed_run(field, ra, vb) is not None)
             if fixed is None and not _tied and os.environ.get('CN_DROPPED_KANA') == '1' and _defer('odd_respell_dropped'):
                 # 1打の戻しで決まらない紫は、最後に1字の抜け（脱字）を戻す形を見る（低い優先度: 打ち違いの形が先）。
                 # 2026-11-07 から既定で外す（CN_DROPPED_KANA=1 で戻る）: 脱字の試験60行・かなの試験168行で答えは1行も
@@ -3890,11 +4257,17 @@ def _repair_line(line, result, run, store, dict_index, context_vec=None, decided
                         break
         except Exception:
             fixed = None
-        if fixed and (_leftover_piece(field, fixed, a, b) or _bad_join(field, fixed) or _deconverted(field, fixed)
+        if fixed and (_leftover_piece(field, fixed, a, b) or _bad_join(field, fixed) or _aux_reread(field, fixed)
+                      or _deconverted(field, fixed)
                       or _far_from_typed(field, fixed, max(2 if _TWO_USED[0] else 1, _SHIFT_USED[0]) + _stray_mark_extra(field)) or _mark_replaced(field, fixed)
                       or _off_mark(field, fixed, fa, fb) or _latin_dropped(field, fixed)
                       or _common_changed_rare_left(field, fixed, fa, fb) or _reduplicated(field, fa, fb)
                       or _kata_common_pair(field, fixed)):
+            fixed = None
+        if fixed and _TWO_USED[0] and os.environ.get('CN_TWO_KEY_PURPLE') != '0':
+            # 2打の戻し（2か所の打ち違いを前提にした直し）は、1打の直しより見立てが弱く、並びの費用だけで意味の通らない
+            # 語（結婚する｜政治）を選びやすい。書き換えずに紫のまま（2026-11-26 補正担当・Fable 5.2 の意見: 誤った
+            # 書き換えは紫より悪い）。CN_TWO_KEY_PURPLE=0 で前のまま
             fixed = None
         if not fixed and os.environ.get('CN_RESEGMENT_SUFFIX') != '0':
             # 打ち違いの戻しで決まらない紫は、前の名詞と読みをつないで区切り直す形（名詞＋接尾の語）を見る
@@ -3931,6 +4304,8 @@ def _repair_line(line, result, run, store, dict_index, context_vec=None, decided
                 pass
         ops = [o for o in difflib.SequenceMatcher(None, line, fixed, autojunk=False).get_opcodes() if o[0] != 'equal']
         if not ops or any(x < o[2] and o[1] < y for o in ops for x, y in (decided or ())):
+            continue
+        if not _final_check_ok(line, fixed, ops, store, dict_index):
             continue
         near = [(o[1], o[2]) for o in ops]
         new = dict(out)
@@ -4181,7 +4556,29 @@ def _leftover_letters(line, x, y):
             return False
         if not ((a > 0 and jp(line[a - 1])) or (b < len(line) and jp(line[b]))):
             return False
+        if _english_not_romaji(t):
+            return False
     return True
+
+
+_ROMAJI_WHOLE = __import__('re').compile(r'^(?:[aiueo]|[kgsztdnhbpmyrwfjvc]y?[aiueo]|sh[aiueo]|ch[aiueo]|ts[aiueo]|nn?)+$')
+
+
+def _english_not_romaji(t):
+    """半角の英字2字以上の並びが英語の語・略語（ok）で、ローマ字のかなに組めない（o｜k の k が残る）なら真。
+    英語として書いた語で、IME が音にできずに残した打鍵ではない（2026-12-03 うにの誤判定タブ）。
+    ローマ字に組める並び（no・to）は打ち残しかもしれないので見ない。CN_ROMAJI_ENGLISH_WORD=0 で前のまま"""
+    if os.environ.get('CN_ROMAJI_ENGLISH_WORD') == '0' or len(t) < 2 or not t.isascii():
+        return False
+    if _ROMAJI_WHOLE.match(t.lower()):
+        return False
+    if not any(c in 'aiueo' for c in t.lower()):
+        return False  # 母音がない（by・ky）: 1つのかなの打ちかけ。英語の語より打ち残しと見る
+    try:
+        from last_keystroke import _english_word
+        return bool(_english_word(t))
+    except Exception:
+        return False
 
 
 def _garbled_neighbour(fixed, changed):

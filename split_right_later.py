@@ -22,6 +22,7 @@ import time
 
 MAX_WAIT_S = 1.0
 RETRY_MS = 30
+DRAW_LIMIT_MS = 600      # 左が描かれるのを待つのは長くてもこれだけ（手の空く間が来ない時）
 
 
 def on(environ=None):
@@ -41,6 +42,47 @@ def input_waiting():
         return False
 
 
+def after_draw_on(environ=None):
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_RIGHT_AFTER_DRAW') != '0'
+
+
+def _schedule(app):
+    """右の作り直しを予約する。左の画面の描き直しは Tk の手の空いた時（idle）に済むので、その後に回す（2026-12-03・
+    CN_RIGHT_AFTER_DRAW=0 で前の形）。前は after(1) だけで、切り替えの呼び出しが終わった時にはもう時刻が来ていて、
+    Tk は idle より先に時刻の来た予約を通すので、左が画面に出るのは右を作り直した後だった（写しの中央値 388ms → 274ms）。
+    予約は app._right_later_job（取り消しは cancel）、待ちすぎの上限は app._right_later_limit。"""
+    root = app.root
+    if not after_draw_on():
+        return root.after(1, lambda: _run(app))
+
+    def later():
+        _drop_limit(app)
+        app._right_later_job = root.after(1, lambda: _run(app))
+
+    def limit():
+        app._right_later_limit = None
+        if pending(app):
+            job = app._right_later_job
+            try:
+                root.after_cancel(job)
+            except Exception:
+                pass
+            _run(app)
+    app._right_later_limit = root.after(DRAW_LIMIT_MS, limit)
+    return root.after_idle(later)
+
+
+def _drop_limit(app):
+    job = getattr(app, '_right_later_limit', None)
+    app._right_later_limit = None
+    if job is not None:
+        try:
+            app.root.after_cancel(job)
+        except Exception:
+            pass
+
+
 def arm(app):
     """タブの切り替えの中で呼ぶ: この後の1回の補正欄の作り直しを後へ回す。"""
     try:
@@ -55,6 +97,7 @@ def disarm(app):
 
 
 def blank_on(environ=None):
+    """分割の表示でタブを切り替えた時、右の補正欄を描き直すまで地の色の板で隠すか（前のタブの字を一瞬見せない・CN_SPLIT_RIGHT_BLANK=0 で前の形）。"""
     environ = os.environ if environ is None else environ
     return environ.get('CN_SPLIT_RIGHT_BLANK') != '0'
 
@@ -109,7 +152,7 @@ def take(app):
         if not pending(app):
             app._right_later_since = time.monotonic()
             try:
-                app._right_later_job = app.root.after(1, lambda: _run(app))
+                app._right_later_job = _schedule(app)
             except Exception:
                 app._right_later_job = None
                 return False
@@ -122,6 +165,7 @@ def take(app):
 def cancel(app):
     job = getattr(app, '_right_later_job', None)
     app._right_later_job = None
+    _drop_limit(app)
     if job is not None:
         try:
             app.root.after_cancel(job)

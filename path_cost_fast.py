@@ -143,6 +143,8 @@ def install(morphology):
     if not getattr(morphology, 'HAS_JANOME', False) or morphology._TOKENIZER is None:
         return False
     tokenizer = morphology._TOKENIZER
+    if type(tokenizer).__name__ == '_LazyTokenizer':
+        return _install_when_used(morphology)
     if not _setup(tokenizer):
         return False
     original = _original = morphology.path_cost
@@ -169,6 +171,27 @@ def install(morphology):
             cache.clear()
         cache[line] = cost
         return cost
+    path_cost._fast = True
+    path_cost.__doc__ = original.__doc__
+    path_cost.__wrapped__ = original
+    morphology.path_cost = path_cost
+    return True
+
+
+def _install_when_used(morphology):
+    """morphology が janome を最初に使う時まで読まない時（2026-11-30）: 最初の path_cost で本物の Tokenizer を
+    作ってから速い版を入れる。それまでは janome を読まない。答えは前と同じ。"""
+    original = morphology.path_cost
+
+    def path_cost(line):
+        if morphology.path_cost is path_cost:
+            morphology.path_cost = original
+            try:
+                morphology._real_tokenizer()
+            except Exception:
+                return original(line)
+            install(morphology)
+        return morphology.path_cost(line)
     path_cost._fast = True
     path_cost.__doc__ = original.__doc__
     path_cost.__wrapped__ = original

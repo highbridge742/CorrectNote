@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Nonblocking quick-input correction, owned by the current widget and edit generation."""
 import keyboard_layout
+import romaji_ime   # ローマ字の読み方の型を子への頼みに載せる（2026-11-27・CN_ROMAJI_IME_TO_CHILD）
 import traceback
 import math
 import time
@@ -296,7 +297,7 @@ def start(app):
                        for record,row in app._autofix_live_records(w=app._quick_text)}
             lines=scope.source.split('\n');doc=input_work.quick_document(app,scope.source)
             task=dict(kind='quick',lines=lines,input_method=(app.settings.get('input_method') or 'kana'),
-                      keyboard=keyboard_layout.spec(app.settings),
+                      keyboard=keyboard_layout.spec(app.settings),romaji_profile=romaji_ime.task_profile(),
                       attested=tuple(getattr(app,'_attested_surfaces',{}) or ()),
                       readings={i:doc.row_readings(i,line) for i,line in enumerate(lines)},
                       calculations={i:doc.row_calculations(i,line)+displayed.get(i+1,())

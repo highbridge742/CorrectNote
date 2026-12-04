@@ -23,7 +23,8 @@ from pathlib import Path
 #  ・かな・漢字を含まない記号だけの字（括弧のボタン「」『』・＋ －）：日本語の文を打つための記号
 import re
 _LETTERS = re.compile(r'[ぁ-ゖァ-ヺ一-鿿]')
-ALLOWED_WHERE = ('menu:種類・サイズを選択…:canvas', 'menu:ひらがなのまま通す語…:Checkbutton')
+#  ・タイピング検査（デバッグメニュー）のお手本の文と、打った文の補正の答え：日本語の文を打つ検査なので、文そのもの（2026-11-24）
+ALLOWED_WHERE = ('menu:種類・サイズを選択…:canvas', 'menu:ひらがなのまま通す語…:Checkbutton', 'button:タイピング検査…:Label')
 ALLOWED_PREFIX = ('Words (view only): ', 'Includes: ')
 ALLOWED = ('あいうえお　漢字 ABC 123',)
 

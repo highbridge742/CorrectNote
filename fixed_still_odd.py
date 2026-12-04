@@ -54,6 +54,26 @@ def _symbol_only(surface):
     return bool(surface) and all(unicodedata.category(c)[0] in 'PSZ' for c in surface)
 
 
+_DIGITS = re.compile('[0-9０-９]+')
+
+
+def _num_face(text):
+    """費用を測る時だけ、算用数字の並び（10・２０２４）を漢数字1字（十）にする。解析の費用は算用数字をとても重く見て
+    （10時から が 十時から の3倍）、数字の入った正しい行の窓が線を超えていた（2026-11-26 補正担当:
+    tests_last_keystroke_20261016 の 打ち合わせは10時から）。CN_FIXED_STILL_ODD_NUM=0 で前のまま"""
+    if os.environ.get('CN_FIXED_STILL_ODD_NUM') == '0':
+        return text
+    return _DIGITS.sub('十', text)
+
+
+def _suffix_chain(ts):
+    """名詞の接尾が1つ以上並び、その後ろは助詞・助動詞だけ（化｜時｜に）。"""
+    k = 0
+    while k < len(ts) and ts[k].pos == '名詞' and str(ts[k].pos_sub or '').startswith('接尾'):
+        k += 1
+    return k > 0 and all(t.pos in ('助詞', '助動詞') for t in ts[k:])
+
+
 def still_odd(text):
     """直した後の文 → 紫にする窓（始め, 終わり）・'fix'（直した所に付ける）・None。"""
     from morphology import tokenize, path_cost
@@ -62,14 +82,14 @@ def still_odd(text):
     toks = [t for t in tokenize(text)]
     if not toks:
         return None
-    whole = path_cost(text)
+    whole = path_cost(_num_face(text))
     if whole is None:
         return None
     plain = text
     if _STRETCH.search(text) and os.environ.get('CN_FIXED_STILL_ODD_STRETCH') != '0':
         # 行ぜんたいの費用は、話し言葉の伸ばす音を抜いた形で見る
         plain = re.sub('(?<=[ぁ-ゖ])[ー〜～]+', '', text)
-        whole = path_cost(plain) if plain else None
+        whole = path_cost(_num_face(plain)) if plain else None
         if whole is None:
             return None
     best, where = 0.0, None
@@ -89,13 +109,33 @@ def still_odd(text):
                                      or str(toks[j].pos_sub or '').startswith(('接尾', '非自立'))):
                 j += 1
         a, b = toks[i].start, toks[j - 1].end
+        if tail and os.environ.get('CN_FIXED_STILL_ODD_WORD_HEAD') != '0':
+            # 窓の始めが語の途中（終わっ｜た｜皿を の た）なら、前の語まで含めて測る（尻の決まりと同じ。2026-11-25 うに
+            # タイピング検査: 食べ終わった皿を の た皿を の形が線を超えて正しい所に紫）。CN_FIXED_STILL_ODD_WORD_HEAD=0 で前のまま
+            h = i
+            while _away_from_fix(text, a, b) and h > 0 and (toks[h].pos == '助動詞' or str(toks[h].pos_sub or '').startswith(('接尾', '非自立'))) \
+                    and toks[h - 1].pos != '記号':
+                h -= 1
+            a = toks[h].start
         if any(x < b and a < y for x, y in mixed):
             continue        # 片仮名とひらがなを混ぜて書いた外来語（シャつ）を含む窓は、費用が書き方のせいで高い
+        if (os.environ.get('CN_FSO_SUFFIX_CHAIN') != '0' and i > 0 and toks[i - 1].pos == '名詞'
+                and toks[i - 1].end == toks[i].start and toks[i].start == a
+                and _suffix_chain(toks[i:j])):
+            continue        # 名詞に続く接尾だけの窓（最大｜化｜時 の 化時）は語の続き。接尾の並びの費用が高いだけ（2026-12-02）
         if _STRETCH.search(text[a:b]) and os.environ.get('CN_FIXED_STILL_ODD_STRETCH') != '0':
             continue        # ひらがなの後ろの伸ばす音（話し言葉の てねー・たー）を含む窓は、費用が書き方のせいで高い
-        c = path_cost(text[a:b])
+        c = path_cost(_num_face(text[a:b]))
         if c is None:
             continue
+        c = _aux_kana_cost(toks, i, j, text, a, b, c)
+        # 頼む形の て・で＋終助詞（してね・来てね）は、解析の点で ね が重く出る。終助詞を抜いた窓の費用でも測り、軽いほう
+        # （2026-11-30 補正担当・作った正しい文 あたたかくしてね）。CN_FIXED_STILL_ODD_TE_FINAL=0 で前のまま
+        if (j - i >= 3 and str(toks[j - 1].pos_sub or '').startswith('終助詞') and toks[j - 2].surface in ('て', 'で')
+                and toks[j - 1].end == b and os.environ.get('CN_FIXED_STILL_ODD_TE_FINAL') != '0'):
+            c2 = path_cost(_num_face(text[a:toks[j - 1].start]))
+            if c2 is not None:
+                c = min(c, c2)
         v = c / max(3, b - a)
         if v > best:
             best, where = v, (a, b)
@@ -108,8 +148,80 @@ def still_odd(text):
             # 改行は文の途中で入る（うに 2026-11-17「文が途中まで・途中からの行は想定する」）。行の終わり・始まりが文の
             # 途中なら、行ぜんたいを1つの文として測った費用（文の終わり・始まりの重さ）は根拠にしない。窓の測りは上のまま
             return None
+        # 直しで行ぜんたいの費用が下がった（寄生に→帰省に）なら、行の高さは直しのせいではなく元からの
+        # 語の珍しさ（辿り着く）。直した所に付けない（2026-12-01 うにの検討タブ・誤変換タブ）。CN_FIXED_STILL_ODD_LINE_IMPROVED=0 で前のまま
+        orig = _ORIG[0]
+        if isinstance(orig, str) and orig != text and os.environ.get('CN_FIXED_STILL_ODD_LINE_IMPROVED') != '0':
+            # 読みが同じ直し（IME の同音の選び違い）に限る。読みの変わる直し（要る→する・大棹→大島）は、下がった費用が
+            # 打ち違いの直しの確かさにならない（run849: 正しい文 要るの を するの にした行の紫が消えた）
+            oc = path_cost(_num_face(orig)) if _same_line_reading(orig, text) else None
+            if oc is not None and whole < oc:
+                return None
         return 'fix'            # 行ぜんたいが高い: どこかは決められないので、直した所に付ける
     return None
+
+
+def _aux_kana_cost(toks, i, j, text, a, b, c):
+    """窓の中の て・で の後ろの漢字の補助動詞（て来た・て置く・て見る）を、かなで書いた形（てきた）でも測り、軽いほう
+    の費用。補助動詞を漢字で書くのは書き方の違いで、文の崩れではない（2026-11-25 うに タイピング検査: なって来た
+    の形の窓が線を超えて、正しい所に紫が付いた）。CN_FIXED_STILL_ODD_AUX_KANA=0 で前のまま"""
+    if os.environ.get('CN_FIXED_STILL_ODD_AUX_KANA') == '0':
+        return c
+    from morphology import path_cost
+    out, k, changed = [], a, False
+    for n in range(i, j):
+        t = toks[n]
+        if (t.pos == '動詞' and str(t.pos_sub or '').startswith('非自立') and n > 0
+                and toks[n - 1].surface in ('て', 'で') and any('一' <= ch <= '鿿' for ch in t.surface)
+                and t.has_reading and t.reading):
+            rd = ''.join(chr(ord(ch) - 0x60) if 'ァ' <= ch <= 'ヶ' else ch for ch in t.reading)
+            out.append(text[k:t.start] + rd)
+            k = t.end
+            changed = True
+    if not changed:
+        return c
+    c2 = path_cost(_num_face(''.join(out) + text[k:b]))
+    return c2 if c2 is not None and c2 < c else c
+
+
+def _away_from_fix(text, a, b):
+    """窓 [a, b) が直した所（とその両隣の1字）に掛からないか。直した所の近くの窓は、直しの崩れを見る所なので
+    今まで通りの測り方のまま（語の頭まで広げると線を下回り、崩れた直しの紫が消えた: bench 2026-11-25）。
+    直す前の行が分からなければ偽。"""
+    orig = _ORIG[0]
+    if not isinstance(orig, str):
+        return False
+    ops = [o for o in difflib.SequenceMatcher(None, orig, text, autojunk=False).get_opcodes() if o[0] != 'equal']
+    if ops and os.environ.get('CN_FIXED_STILL_ODD_SAME_READING_FAR') != '0':
+        # かなを同じ読みの漢字に置いただけの所（かっ→買っ・ほん→本）は打ち違いの直しではないので、近さを測る直しに数えない
+        # （2026-11-30 補正担当・作った正しい文 きのうかったほんを の た｜本を）。CN_FIXED_STILL_ODD_SAME_READING_FAR=0 で前のまま
+        real = [o for o in ops if not _same_reading_op(orig, text, o)]
+        if not real:
+            return True
+        ops = real
+    return bool(ops) and not any(o[3] - 1 < b and a < o[4] + 1 for o in ops)
+
+
+def _same_reading_op(orig, text, o):
+    tag, i1, i2, j1, j2 = o
+    src, dst = orig[i1:i2], text[j1:j2]
+    if tag != 'replace' or not src or not all('ぁ' <= c <= 'ゖ' for c in src):
+        return False
+    try:
+        from morphology import tokenize
+        # 語の途中で切れた差分（か｜った → 買｜った）は、掛かる語の読みで見る
+        cov = [t for t in tokenize(text) if t.start < j2 and j1 < t.end]
+        if not cov:
+            return False
+        s0, e0 = cov[0].start, cov[-1].end
+        a, b = i1 - (j1 - s0), i2 + (e0 - j2)
+        if a < 0 or b > len(orig) or orig[a:i1] != text[s0:j1] or orig[i2:b] != text[j2:e0]:
+            return False
+        rd = ''.join(t.reading if t.reading and t.reading != '*' else t.surface for t in cov)
+    except Exception:
+        return False
+    rd = ''.join(chr(ord(c) - 0x60) if 'ァ' <= c <= 'ヶ' else c for c in rd)
+    return rd == orig[a:b]
 
 
 _ORIG = [None]     # 直す前の行（still_odd を呼ぶ間だけ）
@@ -122,7 +234,19 @@ def _end_kept(surface):
     orig = _ORIG[0]
     if os.environ.get('CN_FIXED_STILL_ODD_OPEN_NOUN_KEPT') == '0' or not isinstance(orig, str):
         return True
-    return orig.rstrip().endswith(surface)
+    if orig.rstrip().endswith(surface):
+        return True
+    # 直す前の行も名詞で終わっていた（作った例: 新規流力 → 新規入力: 見出しの名詞の打ち違いを直しただけ）なら、元から閉じた文では
+    # ない（2026-12-01 うにの検討タブ）。CN_FIXED_STILL_ODD_OPEN_NOUN_ORIG=0 で前のまま
+    if os.environ.get('CN_FIXED_STILL_ODD_OPEN_NOUN_ORIG') != '0':
+        try:
+            from morphology import tokenize
+            body = [t for t in tokenize(orig.rstrip()) if t.pos != '記号']
+        except Exception:
+            body = []
+        if body and body[-1].pos == '名詞':
+            return True
+    return False
 
 
 def _open_line(toks):
@@ -274,6 +398,18 @@ def _only_same_reading(line, text):
     return same_reading_line(line, text)
 
 
+def _same_line_reading(a, b):
+    """2つの行の解析の読みが同じか（寄生に → 帰省に）"""
+    def rd(x):
+        from morphology import tokenize
+        got = ''.join(t.reading if t.reading and t.reading != '*' else t.surface for t in tokenize(x))
+        return ''.join(chr(ord(c) - 0x60) if 'ァ' <= c <= 'ヶ' else c for c in got)
+    try:
+        return rd(a) == rd(b)
+    except Exception:
+        return False
+
+
 def same_reading_line(line, text):
     """書き換えが全部、かなを同じ読みの漢字に置いただけか（切り替えに依らない。correction_entry の守りも使う）"""
     def hira(x):
@@ -307,6 +443,80 @@ def _kept_kana_cost_only(result, text):
         return False
 
 
+def _spelling_only_mixed(line, text):
+    """漢字の在る行で、書き換えが全部、かなの語を同じ読みの漢字の表記に置いただけ（ぼく → 僕・すてき → 素敵）か。
+    打ち違いを直していないので、行は書き換え前のまま紫の要らない行と見た行で、直した後の費用の窓で紫を足す訳が無い
+    （2026-11-28 補正担当: 正しい文 …に入るとすぐ式が・…と白い車 に「直した後も不自然」の紫）。かなだけの行は
+    _only_same_reading の決まり（かなの誤字が残る行）のまま。CN_FSO_SPELLING_ONLY=0 で前のまま。"""
+    if os.environ.get('CN_FSO_SPELLING_ONLY') == '0':
+        return False
+    if not any('一' <= c <= '鿿' or c == '々' for c in line):
+        return False
+    try:
+        from morphology import tokenize
+    except Exception:
+        return False
+
+    def hira(x):
+        return ''.join(chr(ord(c) - 0x60) if 'ァ' <= c <= 'ヶ' else c for c in x)
+    ops = [o for o in difflib.SequenceMatcher(None, line, text, autojunk=False).get_opcodes() if o[0] != 'equal']
+    if not ops:
+        return False
+    for tag, i1, i2, j1, j2 in ops:
+        src, dst = line[i1:i2], text[j1:j2]
+        if tag != 'replace' or not src or not all('ぁ' <= c <= 'ゖ' for c in src):
+            return False
+        if not any('一' <= c <= '鿿' for c in dst):
+            return False
+        try:
+            rd = ''.join(t.reading if t.reading and t.reading != '*' else t.surface for t in tokenize(dst))
+        except Exception:
+            return False
+        if hira(rd) != src:
+            return False
+    return True
+
+
+_KANA_NOUN_NEXT = set('をがにはでともへの、。')
+
+
+def _kana_noun_window(text, where, limit=6):
+    """費用の窓（直した後も不自然）が、直していないひらがなの語（まど・かぜ）に掛かっていて、その語を同梱の表の同じ読みの
+    漢字の語（窓）に置いた文では still_odd が何も拾わないなら、和語の名詞をかなのまま残したせいの高さで、打ち違いでは
+    ないと見て紫を付けない。語は窓に掛かる2〜4字のひらがなで、次の字が助詞か句読点の所だけ（2026-11-30 補正担当・作った
+    正しい文 かなだけの行の まどを開けると）。CN_FSO_KANA_NOUN=0 で前のまま。"""
+    if os.environ.get('CN_FSO_KANA_NOUN') == '0':
+        return False
+    try:
+        import corrector
+        corrector._table_readings_for_surface('')
+        table = corrector._TABLE_SURFACES or {}
+    except Exception:
+        return False
+    s, e = where
+    hira = lambda c: 'ぁ' <= c <= 'ゖ'
+    tried = 0
+    for a in range(max(0, s - 3), min(e, len(text))):
+        if not hira(text[a]):
+            continue
+        for b in range(a + 2, min(a + 4, len(text) - 1) + 1):
+            if b <= s or not all(hira(c) for c in text[a:b]) or text[b] not in _KANA_NOUN_NEXT:
+                continue
+            faces = sorted((c, f) for c, f in table.get(text[a:b], ()) if all('一' <= ch <= '鿿' for ch in f))
+            if not faces:
+                continue
+            tried += 1
+            if tried > limit:
+                return False
+            mixed = text[:a] + faces[0][1] + text[b:]
+            try:
+                if still_odd(mixed) is None:
+                    return True
+            except Exception:
+                return False
+    return False
+
+
 def _mark(line, result):
     text = result.get('corrected')
     if not isinstance(text, str) or text == line or result.get('odd_spans'):
@@ -316,12 +526,43 @@ def _mark(line, result):
         return result
     if _only_same_reading(line, text) and _kept_kana_cost_only(result, text):
         return result
+    if _spelling_only_mixed(line, text):
+        return result
+    # 直しがどれも 謙譲の お＋動詞の連用形＋する の形に同じ読みの動詞を置いたもの（honorific_stem: 作った例 お町します →
+    # お待ちします）なら、文の形が直しの決め手で、行の費用の高さ（敬語の形が重く出る）は見ない（2026-12-01 うにの
+    # 誤変換タブ）。CN_FSO_HONORIFIC_STEM=0 で前のまま
+    det = [d for d in result.get('details') or () if isinstance(d, (list, tuple)) and len(d) >= 3]
+    if det and all(d[2] == 'お＋動詞＋する' for d in det) and os.environ.get('CN_FSO_HONORIFIC_STEM') != '0':
+        return result
     _ORIG[0] = line
     try:
         where = _still_odd_fields(line, text)
     finally:
         _ORIG[0] = None
     if where is None:
+        return result
+    # 直した行に かなのまま残った和語の動詞（手紙を｜かく）を漢字にすると（例文の組で決まる時だけ: wago_verb）何も
+    # 拾わないなら、高さは かなの動詞のせい。漢字にした行を答えにする（2026-12-01 うにの変換タブ）。
+    # CN_FSO_WAGO_VERB=0 で前のまま
+    if os.environ.get('CN_FSO_WAGO_VERB') != '0':
+        try:
+            import wago_verb
+            wv = wago_verb.repair_line(line, dict(result))
+            t2 = wv.get('corrected') if isinstance(wv, dict) else None
+            if isinstance(t2, str) and t2 != text:
+                _ORIG[0] = line
+                try:
+                    w2 = _still_odd_fields(line, t2)
+                finally:
+                    _ORIG[0] = None
+                if w2 is None:
+                    return wv
+        except Exception:
+            pass
+    if (where == 'fix' or isinstance(where, tuple) and where[0] == 'fix') and os.environ.get('CN_FSO_KANA_NOUN_FIX') != '0' \
+            and _kana_noun_window(text, (0, len(text)), limit=10):
+        # 直した所が不自然と出ても、直していないかなの名詞（まえ）を漢字（前）に置くと何も拾わないなら、かなの名詞の
+        # せいの高さ（2026-11-30 補正担当・作った正しい文 でかけるまえに、でんきをけしてね）。CN_FSO_KANA_NOUN_FIX=0 で前のまま
         return result
     if isinstance(where, tuple) and where[0] == 'fix':
         span = to_line(line, text, where[1], max(where[2], where[1] + 1))
@@ -332,7 +573,15 @@ def _mark(line, result):
     else:
         if not _near_fix(line, text, where):
             return result
+        if _kana_noun_window(text, where):
+            return result
         span = to_line(line, text, *where)
+        # 窓の字が直す前の行のその所と同じ（直しに掛からない所）なら、その所の不自然さは直す前から
+        # 在ったもので、直しの崩れではない（2026-12-01 うにの誤変換タブ）。ただし離れた2打の行では、残った打ち違いの
+        # 印にもなるので（run850: 10行が紫から誤った書き換えに）既定は見ない。CN_FSO_WINDOW_UNCHANGED=1 で試す
+        if (span is not None and line[span[0]:span[1]] == text[where[0]:where[1]]
+                and os.environ.get('CN_FSO_WINDOW_UNCHANGED') == '1'):
+            return result
     if span is None:
         return result
     out = dict(result)
@@ -361,7 +610,7 @@ def _kanji_respell_only(det):
                and all('一' <= c <= '鿿' or c in '々〆ヶ' for c in d[0]) for d in det)
 
 
-def _eats_particle(line, text, det):
+def _eats_particle(line, text, det, subs=('格助詞',)):
     """直しがどれも紫の所の読み直しで、読みの在る2字以上の名詞のすぐ後ろの格助詞を巻き込んで替え、直した後その名詞の
     後ろに助詞が無くなったか。直した後もまだ不自然なら、読み直しは名詞と助詞のつながりを壊しただけなので、戻して
     紫だけにする（2026-11-23 補正担当、うに 誤判定タブ: 名詞＋を＋っ の打ち違いが「名詞＋別のかな」に書き換わり、
@@ -378,7 +627,7 @@ def _eats_particle(line, text, det):
         if tag == 'equal':
             continue
         for k, t in enumerate(tk):
-            if (k == 0 or t.pos != '助詞' or not str(t.pos_sub or '').startswith('格助詞')
+            if (k == 0 or t.pos != '助詞' or not str(t.pos_sub or '').startswith(subs)
                     or not (i1 <= t.start and t.end <= i2)):
                 continue
             p = tk[k - 1]
@@ -388,6 +637,127 @@ def _eats_particle(line, text, det):
             if q and q[0].pos != '助詞':
                 return True
     return False
+
+
+EATS_REASON = '直すと前の語の後ろの助詞が無くなるので、書き換えずに紫だけにしました'
+
+
+STILL_ODD_REASON = '打った漢字を直しても、その所がまだ不自然なので、書き換えずに紫だけにしました'
+
+
+def _still_odd_back(line, result):
+    """打った漢字（IME で確定した漢字だけの所）を書き換えたのに、直した所に紫がまだ掛かっているなら、直しは文を
+    良くしていないので元の字に戻して紫だけにする（2026-11-25 補正担当、正しい文2000行の壊した行: 客間に→客に・
+    免許要るの→するの が紫付きで残っていた）。CN_FSO_STILL_ODD_BACK=0 で前のまま"""
+    if os.environ.get('CN_FSO_STILL_ODD_BACK') == '0':
+        return None
+    text = result.get('corrected')
+    odd = [tuple(x[:2]) for x in result.get('odd_spans') or ()]
+    if not isinstance(text, str) or text == line or not odd:
+        return None
+    ops = [o for o in difflib.SequenceMatcher(None, line, text, autojunk=False).get_opcodes() if o[0] != 'equal']
+    if not ops:
+        return None
+    for _tag, i1, i2, j1, j2 in ops:
+        src = line[i1:i2]
+        # 打ったかなを同じ字数のかなに替えた所も、直した所に紫が残るなら戻す（2026-11-28 補正担当・例文の正しい文:
+        # あほくさい → あわくさい に紫）。CN_FSO_STILL_ODD_BACK_KANA=0 で前のまま
+        # 替えた先もひらがなの時だけ（ぽけもん → ポケモン の片仮名・ねてない → 寝てない の漢字は、かなだけの行を
+        # 外来語は片仮名・和語の動詞は漢字にする決まりの直しなので戻さない・2026-11-28 検査の全タブ比べ）
+        kana_ok = (os.environ.get('CN_FSO_STILL_ODD_BACK_KANA') != '0' and src
+                   and all('ぁ' <= c <= 'ゖ' for c in src) and j2 - j1 == i2 - i1
+                   and (all('ぁ' <= c <= 'ゖ' for c in text[j1:j2])
+                        # 記号（ね｜め → ね？・同じキーの記号の読み替え）も同じ。矢印で並べた行の左（打ったとおりの形）を
+                        # 書き換えていた（2026-11-29 検査の全タブ比べ）。CN_FSO_BACK_KANA_SYMBOL=0 で batch753 のまま
+                        or (os.environ.get('CN_FSO_BACK_KANA_SYMBOL') != '0' and text[j1:j2]
+                            and all(__import__('unicodedata').category(c)[0] in 'PS' for c in text[j1:j2]))))
+        if not src or not (all('一' <= c <= '鿿' or c in '々' for c in src) or kana_ok):
+            return None
+        # 紫が直した所そのものに重なる（隣に付くだけの紫は別の所の印なので見ない）
+        if not any((a < j2 and j1 < b) if j2 > j1 else (a < j1 < b) for a, b in odd):
+            return None
+    marks = [(o[1], max(o[2], o[1] + 1)) for o in ops]
+    out = dict(result)
+    out.update({'corrected': line, 'changed': False, 'spans': [], 'original_spans': [], 'details': [],
+                'odd_spans': marks, 'odd_reasons': [(a, b, STILL_ODD_REASON) for a, b in marks]})
+    out.pop('unsure_spans', None)
+    return out
+
+
+def _eats_particle_pair(line, text):
+    """助詞のすぐ後ろの助詞（僕と｜で｜車）を、その後ろの語と合わせて漢字の別の語に替え（で車→打者）、直した後その所に
+    助詞が無くなったか（2026-11-25 補正担当、正しい文2000行の壊した行）。助詞が2つ続く形（とで・には・とも）は普通の
+    書き方で、読み直しで1つを消すのは文の形を変える。重ねて打った同じ助詞を抜く直し（をを→を）は見ない（替える字が
+    漢字を含む時だけ）。CN_FSO_EATS_PARTICLE_PAIR=0 で前のまま"""
+    if os.environ.get('CN_FSO_EATS_PARTICLE_PAIR') == '0':
+        return None
+    try:
+        from morphology import tokenize
+        tk = list(tokenize(line))
+        nt = list(tokenize(text))
+    except Exception:
+        return None
+    marks = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, line, text, autojunk=False).get_opcodes():
+        if tag == 'equal':
+            continue
+        if not any('一' <= c <= '鿿' for c in text[j1:j2]):
+            continue
+        for k, t in enumerate(tk):
+            if k == 0 or t.pos != '助詞' or not (i1 <= t.start < i2):
+                continue
+            p = tk[k - 1]
+            if p.pos != '助詞' or p.end != t.start or p.end > i1:
+                continue
+            # 2つ続いて普通の形になるのは 格助詞＋格助詞・係助詞（と｜で・に｜は・と｜も）だけを見る
+            if not (str(p.pos_sub or '').startswith('格助詞') and str(t.pos_sub or '').startswith(('格助詞', '係助詞'))):
+                continue
+            q = [u for u in nt if u.start == p.end]
+            if q and q[0].pos != '助詞':
+                marks.append((i1, max(i2, i1 + 1)))
+                break
+    return marks or None
+
+
+
+def _eats_particle_back(line, result):
+    """紫の所の読み直しが、2字以上の辞書の名詞のすぐ後ろの助詞（格助詞・係助詞）を巻き込んで消すなら、直した後に紫が
+    無くても採らず、元の字に紫だけ（2026-11-25 補正担当、うに タイピング検査: 名詞＋は＋打ち違い の は まで別の字に
+    替え、紫も消えていた。直した後の行が紫なしで読めることは、助詞を消した直しの決め手にならない）。
+    CN_FSO_EATS_PARTICLE_ALWAYS=0 で前のまま"""
+    if os.environ.get('CN_FSO_EATS_PARTICLE_ALWAYS') == '0':
+        return None
+    text = result.get('corrected')
+    if not isinstance(text, str) or text == line:
+        return None
+    det = [d for d in result.get('details') or () if isinstance(d, (list, tuple)) and len(d) >= 3]
+    if not _eats_particle(line, text, det, subs=('格助詞', '係助詞')):
+        pair = _eats_particle_pair(line, text)
+        if not pair:
+            return None
+        out = dict(result)
+        if os.environ.get('CN_FSO_EATS_PAIR_QUIET') == '1':
+            # 助詞が2つ続く形（とで・には）は普通の書き方なので、直しを戻した元の行には紫も付けない
+            # （2026-11-28 補正担当、正しい文 …と僕とで車を…）。既定は紫だけのまま: 打ち違いの行（部署では＋打ち違い）の
+            # 紫も消えた（束の two_apart で1行）。CN_FSO_EATS_PAIR_QUIET=1 で紫を付けない
+            pair = []
+        # 直しがどれも 打ったかな を同じ読みの漢字にしただけ（に｜はいって → に入って）なら、元の行は読みのとおりで
+        # 打ち違いは無い。直しを戻し、紫も付けない（2026-11-30 補正担当・作った正しい文）。CN_FSO_EATS_PAIR_SAME_READING=0 で前のまま
+        if pair and os.environ.get('CN_FSO_EATS_PAIR_SAME_READING') != '0':
+            _ops = [o for o in difflib.SequenceMatcher(None, line, text, autojunk=False).get_opcodes() if o[0] != 'equal']
+            if _ops and all(_same_reading_op(line, text, o) for o in _ops):
+                pair = []
+        out.update({'corrected': line, 'changed': False, 'spans': [], 'original_spans': [], 'details': [],
+                    'odd_spans': pair, 'odd_reasons': [(a, b, EATS_REASON) for a, b in pair]})
+        out.pop('unsure_spans', None)
+        return out
+    ops = [o for o in difflib.SequenceMatcher(None, line, text, autojunk=False).get_opcodes() if o[0] != 'equal']
+    marks = [(o[1], max(o[2], o[1] + 1)) for o in ops]
+    out = dict(result)
+    out.update({'corrected': line, 'changed': False, 'spans': [], 'original_spans': [], 'details': [],
+                'odd_spans': marks, 'odd_reasons': [(a, b, EATS_REASON) for a, b in marks]})
+    out.pop('unsure_spans', None)
+    return out
 
 
 _IM = [None]
@@ -431,6 +801,12 @@ def correct_line(line, *args, **kwargs):
     if not _on() or not isinstance(line, str) or not isinstance(result, dict):
         return result
     _IM[0] = kwargs.get('input_method', args[3] if len(args) > 3 else 'kana')
+    try:
+        back = _eats_particle_back(line, result)
+        if back is not None:
+            return back
+    except Exception:
+        pass
     try:
         out = _mark(line, result)
     except Exception:

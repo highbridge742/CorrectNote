@@ -105,7 +105,11 @@ def propose(text):
             # 語幹が漢字1字だけの動詞（見・寝・出 など）は別の動詞の打ち違い（見せて 等）とも読めるので決めずに紫
             # 3字以上の連用形（逆立ち・後ずさり）は名詞として する が付く正しい形が多いので見ない（例文 Tatoeba の
             # 正しい文で 逆立ちして→逆立ちまして にしていた・2026-11-07）。CN_TE_LONG_STEM=0 で前のまま
-            if len(a.surface) >= 3 and os.environ.get('CN_TE_LONG_STEM') != '0':
+            # ただし 漢字1字＋送り仮名2字の3字（変わり・終わり）は動詞の連用形そのもので、名詞＋する の形ではない
+            # （2026-11-26 補正担当: 試験 tests_split_c の 変わりした）。CN_TE_LONG_STEM_KANA=0 で前のまま
+            kana_stem3 = (len(a.surface) == 3 and sum('一' <= ch <= '鿿' for ch in a.surface) == 1
+                          and '一' <= a.surface[0] <= '鿿' and os.environ.get('CN_TE_LONG_STEM_KANA') != '0')
+            if len(a.surface) >= 3 and not kana_stem3 and os.environ.get('CN_TE_LONG_STEM') != '0':
                 continue
             # お・ご＋連用形＋する（お会いした・お待ちしています）は謙譲の正しい形（2026-11-07 例文 Tatoeba）。CN_TE_O_SURU=0
             if (i and toks[i - 1].end == a.start and toks[i - 1].surface in ('お', 'ご', '御')
@@ -168,7 +172,11 @@ def propose(text):
         nxt = toks[i + 2] if i + 2 < len(toks) and toks[i + 2].start == b.end else None
         broken = b.infl_form == '連用形' and len(b.surface) == 1 and not (
             'ぁ' <= tail <= 'ゖ' and nxt is not None and (nxt.pos == '助動詞' or (nxt.pos_sub or '').startswith('接続助詞')))
-        out.append((a.start, a.end, b.end, 'て' if ins and anchored and not broken and not _one_kanji_stem(a) else None))
+        # 補助の動詞が1字の く（て｜く: 行く の縮まった話し言葉）だけなら、て を足しても話し言葉の形にしかならず、打ち違い
+        # （が の ゛ を隣の せ に打った形）とも読めるので決めずに紫（2026-12-01 うにの隣接キータブ）。
+        # CN_TE_CONTRACTED_KU=0 で前のまま
+        short_ku = b.surface == 'く' and os.environ.get('CN_TE_CONTRACTED_KU') != '0'
+        out.append((a.start, a.end, b.end, 'て' if ins and anchored and not broken and not short_ku and not _one_kanji_stem(a) else None))
     return out
 
 

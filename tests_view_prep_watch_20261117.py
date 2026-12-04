@@ -17,6 +17,8 @@ class Fake:
     _view_changing = app.CorrectNoteApp._view_changing
     _window_dragging = app.CorrectNoteApp._window_dragging
     _analyze_chunk = app.CorrectNoteApp._analyze_chunk
+    # 2026-11-30: 小分けの中身は _analyze_chunk_body へ移した（_analyze_chunk は例外でも次を予約する包み・tests_chunk_error_resume_20261130）
+    _analyze_chunk_body = getattr(app.CorrectNoteApp, '_analyze_chunk_body', None)
 
     def __init__(self, root, folder):
         self.root = root
@@ -193,7 +195,7 @@ class ViewPrepWatch(unittest.TestCase):
 
     def test_label_says_analysing_while_a_row_is_corrected(self):
         import inspect
-        src = inspect.getsource(app.CorrectNoteApp._analyze_chunk)
+        src = inspect.getsource(getattr(app.CorrectNoteApp, '_analyze_chunk_body', app.CorrectNoteApp._analyze_chunk))
         self.assertIn("CN_VIEW_PREP_LABEL", src)
 
     def test_heal_reanalyzes_when_the_document_moved(self):

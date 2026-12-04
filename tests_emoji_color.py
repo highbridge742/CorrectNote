@@ -260,6 +260,12 @@ class EmojiOverlayTests(unittest.TestCase):
             # the base and the letter after it touch: no blank for the selector
             self.assertEqual(edge,letter,row)
     def test_the_pane_is_drawn_again_after_its_view_moves(self):
+        # 前の形（描き直しを減らさない）の決まりを見る。2026-12-02 うにさんが案B〔描き直しの回数・高さを減らす〕を「試す」を
+        # 選び、開発版の既定がオンになった（tests_emoji_less_repaint_20261202）。前の形は CN_EMOJI_LESS_REPAINT=0
+        import os as _os
+        _was = _os.environ.get('CN_EMOJI_LESS_REPAINT')
+        _os.environ['CN_EMOJI_LESS_REPAINT'] = '0'
+        self.addCleanup(lambda: _os.environ.pop('CN_EMOJI_LESS_REPAINT') if _was is None else _os.environ.__setitem__('CN_EMOJI_LESS_REPAINT', _was))
         # 2026-10-15 うにさん「スクロール時に絵文字が変です」「スクロールした瞬間
         # だけです」・選択「色を保つ」: Tk scrolls by copying pixels, labels
         # included. The label columns are marked to be drawn afresh before Tk
@@ -274,11 +280,17 @@ class EmojiOverlayTests(unittest.TestCase):
         self.assertTrue(exposed)                                    # marked before Tk redraws
         self.overlay._idle()                                        # the overlay's own turn
         labels=[l for l in self.overlay.labels if l.winfo_ismapped()];self.assertTrue(labels)
-        x,width,height=exposed[-1];label=labels[0]
-        # the label columns, the pane's whole height; labels already moved
+        # the label columns, the pane's whole height; labels already moved.
+        # 2026-12-03: 重ねの前の場所の描き直し（_clear_old）も自分の回の中で今すぐ知らせるようになり、列の知らせの後に
+        # 前の場所だけの小さい知らせが続く（CN_EMOJI_CLEAR_OLD_NOW）。見るのは列の知らせ（欄の高さ全部）の最後
+        full=[e for e in exposed if e[2]==self.w.winfo_height()];self.assertTrue(full,exposed)
+        x,width,height=full[-1];label=labels[0]
         self.assertEqual(height,self.w.winfo_height())
         self.assertLessEqual(x,label.winfo_x());self.assertGreaterEqual(x+width,label.winfo_x()+label.winfo_width())
-        want=[(p[0],p[1]) for p in self.overlay.placements()]
+        # 2026-12-03: 上の端で切れた行の重ねの窓は欄の内側（枠・ハイライト・余白の内）から置く（CN_EMOJI_EDGE_CROP・
+        # tests_emoji_edge_crop_20261203）。9px 動かした最初の行は余白の所に上がかかる
+        inset=sum(int(str(self.w.cget(k))) for k in ('borderwidth','highlightthickness','pady'))
+        want=[(p[0],max(p[1],inset)) for p in self.overlay.placements() if p[1]+p[3]>inset]
         self.assertEqual(sorted((l.winfo_x(),l.winfo_y()) for l in labels),sorted(want))
         count=len(exposed);self.root.after(120,self.root.quit);self.root.mainloop()
         self.assertGreater(len(exposed),count)                    # once more, a little later

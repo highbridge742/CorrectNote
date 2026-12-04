@@ -113,6 +113,9 @@ PARTICLES_MULTI = {
     # 釣れないりえ に化けた。ねえ・ねぇ・よねえ が末尾で
     # 区切られる部分は対象外に、というユーザーの指示。2026-08-08）
     'ねえ', 'ねぇ', 'よね', 'よねえ',
+    # 引用の と＋言う の逆接の言い回し（ないといえども・とはいえ。2026-11-27 補正担当、例文 Tatoeba の正しい文
+    # 目がないといえども の え が説明できず紫になっていた）
+    'といえども', 'とはいえ',
 }
 
 # 助動詞・活用語尾。これで終わる語は語尾部分を保護する。
@@ -291,6 +294,9 @@ DEMONSTRATIVES = {
     # 疑問詞「いつ」「だれ」。「いつ得られましょうか」の いつ得 が
     # 塊として拾われ、いえ に化けた（実機・2026-08-09）。
     'いつ', 'だれ',
+    # 方向の指示語（こっち・どっち・こちら・どちら）。どっちかにして の どっち が説明できず、ち を抜いた どっか が
+    # 試されて紫が残っていた（2026-11-27 補正担当、例文 Tatoeba の正しい文）
+    'こっち', 'そっち', 'あっち', 'どっち', 'こちら', 'そちら', 'あちら', 'どちら',
 }
 
 # --- 項目48-NV: **複合辞は1語として扱う**（2026-09-01・うにさんの指定）---
@@ -2019,7 +2025,12 @@ def _kana_dictionary_adverb(frag):
     """辞書に、この かな のままの表記・読みで副詞として載っているか。"""
     try:
         from morphology import dictionary_inflections
-        return any(pos.startswith('副詞,') and base == frag and reading == frag
+        # 辞書が かな のままの感動詞と言う4字以上の語（おはよう・こんにちは・すみません）も語として説明する
+        # （2026-11-27 補正担当。正しい挨拶の おはようございます の頭が お｜はよう に割れ、おはようござ が迷いの紫に
+        # なっていた。ありがとう は語彙に在るので割れない）。CN_KANA_INTERJECTION_WORD=0 で前のまま
+        interj = len(frag) >= 4 and os.environ.get('CN_KANA_INTERJECTION_WORD') != '0'
+        return any((pos.startswith('副詞,') or (interj and pos.startswith('感動詞,')))
+                   and base == frag and reading == frag
                    for pos, form, base, reading in dictionary_inflections(frag) or ())
     except Exception:
         return False
@@ -2085,6 +2096,10 @@ def explain_cores(run, store, min_len=3, max_len=8, after_kanji=False):
         for adj in ('よい', 'いい', 'ない'):
             if run.startswith(adj, i):
                 opts.append((len(adj), 'func'))
+        # 丁寧の ござる の連用形 ござい（ございます・ございました）。おはよう｜ござい｜ます の ござ が説明できず、
+        # 正しい挨拶に迷いの紫が付いていた（2026-11-27 補正担当）。CN_KANA_INTERJECTION_WORD=0 で前のまま
+        if run.startswith('ござい', i) and os.environ.get('CN_KANA_INTERJECTION_WORD') != '0':
+            opts.append((3, 'func'))
         starts[i] = opts
 
     # DP: スキップ文字数が最小になる分解を選ぶ
@@ -2441,8 +2456,25 @@ def _adj_ok_one_char(typed, chosen, input_method):
     return len(typed) in reachable
 
 
+_YOON_HEAD = {'き': 'ky', 'ぎ': 'gy', 'し': 'sy', 'じ': 'zy', 'ち': 'ty', 'ぢ': 'dy', 'に': 'ny', 'ひ': 'hy', 'び': 'by',
+              'ぴ': 'py', 'み': 'my', 'り': 'ry'}
+
+
 def kana_to_romaji(kana):
-    return ''.join(_KANA_TO_ROMAJI.get(c, '?') for c in kana)
+    # 拗音は1つの綴り（きゃ→kya・2026-11-26 案・romaji_table と同じ決まり）。前は字ごとに引いて kiya になり、
+    # きゃ と きや が同じ打ち方として数えられていた
+    out = []
+    i = 0
+    while i < len(kana):
+        c = kana[i]
+        n = kana[i + 1] if i + 1 < len(kana) else ''
+        if n and n in 'ゃゅょ' and c in _YOON_HEAD:
+            out.append(_YOON_HEAD[c] + _KANA_TO_ROMAJI[n][1])
+            i += 2
+            continue
+        out.append(_KANA_TO_ROMAJI.get(c, '?'))
+        i += 1
+    return ''.join(out)
 
 
 # ローマ字列の距離で使う値。**下界の見積もりと必ず揃えること**
@@ -24984,18 +25016,19 @@ def correct_line(line, store, tokenize_fn, find_readings, max_dist=1.6,
         if has_zenkaku_ascii(chunk):
             fixed = correct_zenkaku_input(chunk, store, find_readings,
                                           max_dist, judge=_odd_judge)
-        if not fixed:
-            # かな入力配列として解釈する（md@i(4l)h → もじにゅうりょく）
-            fixed = correct_halfwidth(chunk, store, find_readings, max_dist,
-                                      judge=_odd_judge,
-                                      native_context_accept=(accept_native_restoration
-                                          if input_method=='kana' else None))
-        if not fixed:
-            # ローマ字として解釈する（mojinyuuryoku → もじにゅうりょく）
-            fixed = correct_romaji(chunk, store, find_readings, max_dist,
-                                   judge=_odd_judge,
-                                   native_context_accept=(accept_native_restoration
-                                       if input_method=='romaji' else None))
+        # 入力方式に合わせた順で読む（2026-11-26 案・AI分析 11-25 版 #11。ローマ字入力の人は、ローマ字として読む方を先に）
+        readers = [
+            lambda: correct_halfwidth(chunk, store, find_readings, max_dist, judge=_odd_judge,
+                                      native_context_accept=(accept_native_restoration if input_method=='kana' else None)),
+            lambda: correct_romaji(chunk, store, find_readings, max_dist, judge=_odd_judge,
+                                   native_context_accept=(accept_native_restoration if input_method=='romaji' else None)),
+        ]
+        if input_method == 'romaji':
+            readers.reverse()
+        for read_chunk in readers:
+            if fixed:
+                break
+            fixed = read_chunk()
         if not fixed and input_method=='romaji':
             from romaji_repair import propose as propose_romaji_keys
             fixed=propose_romaji_keys(line,start,end,store,tokenize_fn,_odd_judge,accept_native_restoration,max_dist)

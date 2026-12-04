@@ -16,6 +16,25 @@ class Link:
 
 
 _START = re.compile(r'(?<![A-Za-z0-9_])(?:https?://|[A-Za-z]:[\\/]|\\\\)', re.I)
+# file:/// の URL も1つのリンクにする（2026-12-01 14:39Z うにさん「file:///C:/ がリンクにならない」・CN_FILE_URL_LINKS）。前は中の
+# 「C:/…」だけがパスのリンクになり、% の符号・# の付いた物は開けなかった。試験: tests_links_no_reinput_20261201
+_START_FILE = re.compile(r'(?<![A-Za-z0-9_])(?:file:///?|https?://|[A-Za-z]:[\\/]|\\\\)', re.I)
+
+
+def file_links_on(environ=None):
+    import os
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_FILE_URL_LINKS') != '0'
+
+
+def file_url_path(target):
+    """file: の URL を開く時のローカルのパス（% の符号を戻す・# から後は外す）。"""
+    from urllib.request import url2pathname
+    from urllib.parse import urlsplit
+    parts = urlsplit(target)
+    if parts.netloc and parts.netloc.lower() != 'localhost':
+        return url2pathname('//' + parts.netloc + parts.path)
+    return url2pathname(parts.path)
 _END = re.compile(r'''[\s<>"'。、，．！？「」『』【】〈〉《》]''')
 _CONTROL = re.compile(r'[\x00-\x1f\x7f]')
 _URL_SPACE = re.compile(r'\s')
@@ -31,10 +50,12 @@ def find_links(text):
     """
     if not any(marker in text for marker in ('://',':\\',':/','\\\\')):return ()
     links=[]; consumed=0
-    for match in _START.finditer(text):
+    files=file_links_on()
+    for match in (_START_FILE if files else _START).finditer(text):
         start=match.start()
         if start<consumed:continue
         is_url=match.group().lower().startswith(('http://','https://'))
+        is_file=files and match.group().lower().startswith('file:')
         end=start
         quote=_QUOTES.get(text[start-1]) if start else None
         quoted=False
@@ -58,6 +79,15 @@ def find_links(text):
         # (for example a Win32 device path such as \\?\C:\...).
         consumed=end
         if not target or _CONTROL.search(target):continue
+        if is_file:
+            try:
+                path=file_url_path(target)
+            except Exception:
+                path=''
+            if (not path or _URL_SPACE.search(target) or not (re.match(r'^[A-Za-z]:[\\/]',path) or path.startswith('\\\\'))):
+                continue
+            links.append(Link(start,end,target,'file'));consumed=end
+            continue
         if is_url:
             # Parsing is syntactic only. Do not turn an incomplete scheme into
             # an active link while it is still being typed.
@@ -79,14 +109,176 @@ def find_links(text):
     return tuple(links)
 
 
-def open_link(link):
+# 実行できるファイル・ネットワークの共有フォルダ（UNC）のリンクだけ、開く前に確かめる（2026-11-25 09:00Z うにさん・AI分析。
+# ほかのファイル・フォルダ・URL は今までどおり確かめずに開く）。CN_LINK_CONFIRM_EXEC=0 で前の形
+EXEC_SUFFIXES = frozenset(('.exe', '.bat', '.cmd', '.com', '.ps1', '.psm1', '.psd1', '.vbs', '.vbe', '.js', '.jse',
+                           '.wsf', '.wsh', '.msi', '.msp', '.mst', '.scr', '.lnk', '.pif', '.cpl', '.hta', '.jar',
+                           '.reg', '.url', '.appref-ms', '.application', '.gadget', '.inf', '.scf', '.msc'))
+CONFIRM_EXEC = '実行できるファイルを開こうとしています。開きますか？'
+CONFIRM_UNC = 'ネットワークの共有フォルダの場所を開こうとしています。開きますか？'
+CONFIRM_TITLE = 'リンクを開く'
+
+
+def confirm_exec_on(environ=None):
+    import os
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_LINK_CONFIRM_EXEC') != '0'
+
+
+def needs_confirm(link):
+    """確かめる理由の文（日本語の元の文）。確かめなくてよければ None。file: の URL はローカルのパスに直して同じに見る。
+    エクスプローラーで選ぶだけの形（select_in_explorer_on）では、ファイルを実行しないので実行できる種類は確かめない
+    （ネットワークの共有フォルダは今までどおり確かめる）。"""
+    select=select_in_explorer_on()
+    if link.kind=='file':
+        try:
+            link=Link(link.start,link.end,file_url_path(link.target),'path')
+        except Exception:
+            return None if select else (CONFIRM_EXEC if confirm_exec_on() else None)
+    if link.kind!='path' or not confirm_exec_on():return None
+    target=link.target.strip().strip('"').rstrip('\\/ .')
+    if target.startswith(('\\\\','//')):return CONFIRM_UNC
+    if select:return None
+    import ntpath
+    name=ntpath.basename(target.replace('/','\\')).lower()
+    if any(name.endswith(suffix) for suffix in EXEC_SUFFIXES):return CONFIRM_EXEC
+    return None
+
+
+# ファイルのパスのリンクは、実行も関連付けのアプリでの表示もせず、エクスプローラーでそのファイルを選んだ状態で見せる
+# （2026-12-04 15:48Z うにさん「ファイルパスをクリックした場合は、エクスプローラを開いて、そのファイルが選択された状態にします。
+# 実行したり開いたりしません」）。フォルダはそのフォルダを開く。無いファイルは親のフォルダ、親も無ければ開かない。
+# http(s) は今までどおりブラウザー。CN_LINK_SELECT_IN_EXPLORER=0 で前の形・試験 tests_link_select_in_explorer_20261204
+def select_in_explorer_on(environ=None):
+    import os
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_LINK_SELECT_IN_EXPLORER') != '0'
+
+
+class LinkTargetMissing(OSError):
+    pass
+
+
+def _explorer():
+    import os
+    return os.path.join(os.environ.get('SystemRoot') or os.environ.get('windir') or 'C:\\Windows', 'explorer.exe')
+
+
+def _folder_arg(path):
+    """エクスプローラーに渡すフォルダ（末尾の \\ は外して引用符で囲む・ドライブの根は C:\\ のまま引用符なし）。"""
+    import re
+    trimmed=path.rstrip('\\')
+    if re.match(r'^[A-Za-z]:$',trimmed):return trimmed+'\\'
+    return '"%s"'%trimmed
+
+
+def _same_stem(folder, name):
+    """拡張子を抜いたパスのファイル: folder の中で、拡張子を除いた名前が name と同じファイル（大文字小文字は区別しない）。
+    1つならそれ、複数なら更新日時が最新の1つ。無ければ None。探すのは folder の中だけ（開かない・実行しない）。
+    2026-12-04 16:00Z うにさん「更新日時が最新の1つは可能か」・CN_LINK_SELECT_STEM_MATCH=0 で前の形（親のフォルダを開くだけ）"""
+    import os
+    if os.environ.get('CN_LINK_SELECT_STEM_MATCH')=='0' or not name:return None
+    want=name.casefold();best=None
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    stem,ext=os.path.splitext(entry.name)
+                    if not ext or stem.casefold()!=want or not entry.is_file():continue
+                    mtime=entry.stat().st_mtime
+                except OSError:
+                    continue
+                if best is None or mtime>best[0]:best=(mtime,entry.path)
+    except OSError:
+        return None
+    return None if best is None else os.path.normpath(best[1])
+
+
+def show_in_explorer(path, popen=None):
+    """path をエクスプローラーで見せる。フォルダは開く、ファイルは /select で選ぶ、無ければ親のフォルダを開く。
+    引数は1つの文字列で渡す（shell=False）。並びで渡すと subprocess が /select,"…" の引用符を \\" に書き換え、空白・カンマの
+    あるパスが選ばれない。何をしたか（'folder'・'select'・'stem'・'parent'）を返す。どこも無ければ LinkTargetMissing。"""
+    import os
+    import subprocess
+    popen=popen or subprocess.Popen
+    path=os.path.normpath(path.strip().strip('"'))
+    explorer='"%s"'%_explorer()
+    if os.path.isdir(path):
+        popen('%s %s'%(explorer,_folder_arg(path)),shell=False)
+        return 'folder'
+    if os.path.exists(path):
+        popen('%s /select,"%s"'%(explorer,path.rstrip('\\')),shell=False)
+        return 'select'
+    parent=os.path.dirname(path.rstrip('\\'))
+    if parent and parent!=path and os.path.isdir(parent):
+        found=_same_stem(parent,os.path.basename(path.rstrip('\\')))
+        if found is not None:
+            popen('%s /select,"%s"'%(explorer,found),shell=False)
+            return 'stem'
+        popen('%s %s'%(explorer,_folder_arg(parent)),shell=False)
+        return 'parent'
+    raise LinkTargetMissing('ファイルもフォルダもありません: '+path)
+
+
+def _ask(question, target, parent=None):
+    """はい／いいえ（既定は「いいえ」）。画面の言語に合わせる（ui_lang）。"""
+    from tkinter import messagebox
+    try:
+        import ui_lang
+        tr=ui_lang.tr
+    except Exception:
+        tr=lambda text:text
+    options=dict(icon='warning',default='no')
+    if parent is not None:options['parent']=parent
+    return messagebox.askyesno(tr(CONFIRM_TITLE),tr(question)+'\n\n'+target,**options)
+
+
+def open_link(link, ask=None, parent=None):
     """This is called only by a completed left-click, never by detection."""
     if link.kind=='url':
         import webbrowser
         if not webbrowser.open(link.target):raise OSError('ブラウザーを開けませんでした')
+    elif select_in_explorer_on():
+        # パス・file:///: 実行も関連付けでの表示もせず、エクスプローラーで選ぶ（# の付いた .html もブラウザーへ渡さない）
+        question=needs_confirm(link)
+        if question is not None and not (ask or _ask)(question,link.target,parent):
+            return False
+        show_in_explorer(file_url_path(link.target) if link.kind=='file' else link.target)
+    elif link.kind=='file':
+        # ファイルのリンクと同じに確かめてから開く。# の付いた物（ページの中の見出しへ）は、その印ごと既定のブラウザーで
+        import os
+        question=needs_confirm(link)
+        if question is not None and not (ask or _ask)(question,link.target,parent):
+            return False
+        # ブラウザーへ渡すのは # の付いた .html/.htm だけ。ほかは # を外したパスとして開く（2026-12-01 15:09Z うにさん
+        # 「ファイルパスなのにブラウザが開いていた」・CN_FILE_URL_BROWSER_HTML_ONLY=0 で前の形＝# があればブラウザー）
+        if '#' in link.target and (os.environ.get('CN_FILE_URL_BROWSER_HTML_ONLY') == '0'
+                                   or file_url_path(link.target).lower().endswith(('.html', '.htm'))):
+            import webbrowser
+            if not webbrowser.open(link.target):raise OSError('ブラウザーを開けませんでした')
+        else:
+            os.startfile(file_url_path(link.target))
     else:
         import os
+        question=needs_confirm(link)
+        if question is not None and not (ask or _ask)(question,link.target,parent):
+            return False
         os.startfile(link.target)
+    return True
+
+
+def at(line, col):
+    """行 line の col 字目がリンク（URL・パス・file: の URL・www. で始まる並び）の中なら True（字だけで見る・本体ですぐ）。
+    再変換の候補を出さない所の見分け（2026-12-01 うにさん・app._on_link_text・auto_candidates._word_like）。"""
+    if not line:
+        return False
+    for link in find_links(line):
+        if link.start <= col < link.end:
+            return True
+    for m in re.finditer(r'(?<![A-Za-z0-9_])(?:www\.|file:/)[^\s　]+', line, re.I):
+        if m.start() <= col < m.end():
+            return True
+    return False
 
 
 _LINK_YVIEW = __import__('os').environ.get('CN_LINK_YVIEW') == '1'
@@ -235,7 +427,13 @@ class TextLinks:
         self._dirty_rows={target for target in map(moved,self._dirty_rows) if target is not None}
         widget=self.widget
         rows=range(first,new_last+1)
-        texts=[(r,widget.get(f'{r}.0',f'{r}.end')) for r in rows]
+        import os
+        if os.environ.get('CN_LINK_FOLLOW_ONE_GET')!='0':
+            # The rows' text in one read (2026-11-26: a tab switch rebuilds the whole correction pane, and 20,000 rows
+            # meant 20,000 gets, 0.3 s). The same texts as one get per row. CN_LINK_FOLLOW_ONE_GET=0: as before
+            texts=list(zip(rows,widget.get(f'{first}.0',f'{new_last}.end').split('\n')))
+        else:
+            texts=[(r,widget.get(f'{r}.0',f'{r}.end')) for r in rows]
         if self._links_enabled:widget.tag_remove(self.TAG,f'{first}.0',f'{new_last}.end')
         widget.tag_remove(self.UNWRAPPED_TAG,f'{first}.0',f'{new_last}.end')
         widget.tag_remove(self.ELIDED_TAG,f'{first}.0',f'{new_last}.end')

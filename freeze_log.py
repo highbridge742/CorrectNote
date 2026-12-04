@@ -48,6 +48,7 @@ def enabled(environ=None, frozen=None, folder=None):
 
 
 def stack_on(environ=None):
+    """本体が1秒以上止まった時に全スレッドの呼び出しの並びを書く番犬を掛けるか（CN_FREEZE_LOG_STACK=1 の時だけ・既定オフ）。"""
     environ = os.environ if environ is None else environ
     return environ.get('CN_FREEZE_LOG_STACK') == '1'
 
@@ -327,10 +328,19 @@ class FreezeLog:
             return
         now = time.perf_counter()
         gap = now - self.last if self.last is not None else 0.0
+        # 止まりの間に本体の糸が自分で計算していた時間（thread_time）と、プロセス全体（process_time）。本体の糸の時間が
+        # 止まりよりずっと短ければ、本体は待たされていた（ほかの糸・ほかのプロセス・Windows の省電力）。2026-11-27: 打って
+        # いない時の30秒ごとの止まりで、Tk の呼び出し1回が 10〜50ms かかっていた。CN_FREEZE_LOG_CPU=0 で前の形
+        cpu = (time.thread_time(), time.process_time())
         if gap > REPORT_S + TICK_MS / 1000.0:
-            self._write('freeze %s gap_ms=%d %s %s' % (
-                time.strftime('%H:%M:%S'), int(gap * 1000), self._where(), self._summary(self.last, now)))
+            extra = ''
+            last_cpu = getattr(self, '_last_cpu', None)
+            if last_cpu is not None and os.environ.get('CN_FREEZE_LOG_CPU') != '0':
+                extra = ' main_cpu_ms=%d proc_cpu_ms=%d' % (int((cpu[0] - last_cpu[0]) * 1000), int((cpu[1] - last_cpu[1]) * 1000))
+            self._write('freeze %s gap_ms=%d%s %s %s' % (
+                time.strftime('%H:%M:%S'), int(gap * 1000), extra, self._where(), self._summary(self.last, now)))
         self.last = now
+        self._last_cpu = cpu
         self._watch_caret()
         self._watch_ime_commit()
         self._idle_probe()

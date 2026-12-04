@@ -146,6 +146,9 @@ class StaleDrop(unittest.TestCase):
         AC.bump(self.app, 'focus')
         self.assertFalse(self.show(snap))
         snap = self.asked()
+        # 上の打鍵の後は、マウスを動かすまで出さない（12-01 13:53Z うにさん・CN_HOVER_AFTER_KEY_STILL）: ここで動かしたことにして、
+        # 修飾キーだけでは止めないことを見る
+        self.app._hover_key_pointer = None
         AC.on_key(self.app, NS(keysym='Shift_L', char=''))                         # 修飾キーだけは打鍵ではない
         self.assertTrue(self.show(snap))
 

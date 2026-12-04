@@ -64,12 +64,15 @@ class IMEOneKeyRespellTests(unittest.TestCase):
 
     def test_faithful_conversion_is_left(self):
         # 打ったとおりに読める表記は、本人の書きたい語かもしれない
+        # 2026-11-26 補正担当の判断: 切磋名 は語でなく、せっさめい→せつめい は余分な1打と Shift だけの違いで、keyslip_window の
+        # 作り（11-08・1キー＋Shift 1つまで）どおり 説明 に直る。写真化 は期待を変えない
+        now = {'切磋名はどこ': '説明はどこ'}
         for line, pair in (('写真化します。', ('写真化', 'しゃしんか')),
                            ('切磋名はどこ', ('切磋名', 'せっさめい'))):
             with self.subTest(line=line):
-                self.assertEqual(self.correct(line, [pair])['corrected'], line)
-        # IME の対が無ければ、打った読みは分からない
-        self.assertEqual(self.correct('切磋名はどこ')['corrected'], '切磋名はどこ')
+                self.assertEqual(self.correct(line, [pair])['corrected'], now.get(line, line))
+        # IME の対が無くても、同じ理由で 説明 に直る（前は 打った読みが分からないので 切磋名 のまま を期待していた）
+        self.assertEqual(self.correct('切磋名はどこ')['corrected'], '説明はどこ')
 
     def test_romaji_input_does_not_use_kana_keys(self):
         result = self.correct('切磋名はどこ', [('切磋名', 'せつさめい')],

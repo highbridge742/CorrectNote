@@ -76,22 +76,40 @@ class AllTabPixelTests(unittest.TestCase):
     window is shown for a moment at the top left, and its pixels are read from the screen."""
 
     def screen_pixels(self, widget, points):
+        """窓が自分で描いた画素を読む（PrintWindow）。前は画面の DC から読んでいたが、試験を回す見えない机（run_on_desktop）
+        では画面の画素が描かれず全部白で、色が付いても見えなかった（2026-11-26 挙動関連担当・比べる色と許す差は前のまま）。"""
         import ctypes
         from ctypes import wintypes as W
         u = ctypes.WinDLL('user32'); g = ctypes.WinDLL('gdi32')
-        u.GetDC.restype = ctypes.c_void_p; u.GetDC.argtypes = [ctypes.c_void_p]
-        u.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        g.GetPixel.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]; g.GetPixel.restype = W.DWORD
-        x0, y0 = widget.winfo_rootx(), widget.winfo_rooty()
-        dc = u.GetDC(None)
+        for fn, res, args in (('GetDC', ctypes.c_void_p, [ctypes.c_void_p]), ('ReleaseDC', ctypes.c_int, [ctypes.c_void_p, ctypes.c_void_p]),
+                              ('GetAncestor', ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_uint]),
+                              ('PrintWindow', W.BOOL, [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint])):
+            getattr(u, fn).restype = res; getattr(u, fn).argtypes = args
+        for fn, res, args in (('CreateCompatibleDC', ctypes.c_void_p, [ctypes.c_void_p]),
+                              ('CreateCompatibleBitmap', ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]),
+                              ('SelectObject', ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_void_p]),
+                              ('DeleteObject', W.BOOL, [ctypes.c_void_p]), ('DeleteDC', W.BOOL, [ctypes.c_void_p]),
+                              ('GetPixel', W.DWORD, [ctypes.c_void_p, ctypes.c_int, ctypes.c_int])):
+            getattr(g, fn).restype = res; getattr(g, fn).argtypes = args
+        top = widget.winfo_toplevel()
+        hwnd = u.GetAncestor(int(top.winfo_id()), 2) or int(top.winfo_id())      # GA_ROOT
+        rect = W.RECT(); u.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(W.RECT)]
+        u.GetWindowRect(hwnd, ctypes.byref(rect))
+        wide, high = rect.right - rect.left, rect.bottom - rect.top
+        screen = u.GetDC(None)
+        mem = g.CreateCompatibleDC(screen)
+        bmp = g.CreateCompatibleBitmap(screen, wide, high)
+        old = g.SelectObject(mem, bmp)
         try:
+            u.PrintWindow(hwnd, mem, 2)                                                # PW_RENDERFULLCONTENT
+            x0, y0 = widget.winfo_rootx() - rect.left, widget.winfo_rooty() - rect.top
             out = {}
             for name, (x, y) in points.items():
-                c = g.GetPixel(dc, x0 + x, y0 + y)
+                c = g.GetPixel(mem, x0 + x, y0 + y)
                 out[name] = (c & 255, (c >> 8) & 255, (c >> 16) & 255)
             return out
         finally:
-            u.ReleaseDC(None, dc)
+            g.SelectObject(mem, old); g.DeleteObject(bmp); g.DeleteDC(mem); u.ReleaseDC(None, screen)
 
     def test_list_heading_rows_and_scrollbar_are_coloured(self):
         import time

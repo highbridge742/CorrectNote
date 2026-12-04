@@ -479,6 +479,91 @@ class TitleToc:
                 pass
         return 'break'
 
+    # タイトルの品詞の切れ目（2026-12-01・本体の私用メモリ・CN_TITLE_POS_CHILD）: 本体に形態素の表（janome）がまだ無い時は、
+    # 子に頼む（analysis_async.plans_ask・待たない・本文の品詞のフォントと同じ頼み）。本体で読むと、タイトルのあるタブを開いた
+    # だけで本体の私用メモリが約55MB 増えた（写し）。子がいない・忙しい時は少し後に頼み直す。試験: tests_title_pos_child_20261201
+    POS_RETRY_MS = 1000
+    POS_POLL_MS = 50
+    POS_RETRIES = 60
+
+    def _title_runs(self, text):
+        """タイトルの品詞の並び。子に頼んで待っている時は None（届いたら paint_pos をもう一度呼ぶ）。"""
+        import pos_font
+        import sys
+        got = getattr(self, '_pos_runs', None)
+        if got is not None and got[0] == text:
+            return got[1]
+        if os.environ.get('CN_TITLE_POS_CHILD') == '0' or 'janome.tokenizer' in sys.modules:
+            try:
+                return pos_font.spans(text, self.app.store._tokenize_fn(text))
+            except Exception:
+                return []
+        self._ask_pos(text, 0)
+        return None
+
+    def _ask_pos(self, text, tries):
+        asking = getattr(self, '_pos_asking', None)
+        if asking is not None and asking[0] == text:
+            return
+        root = getattr(self.app, 'root', None)
+        try:
+            import analysis_async
+            scope = analysis_async.plans_ask(self.app, [text])
+        except Exception:
+            scope = None
+        if scope is None:
+            self._pos_asking = None
+            if root is not None and tries < self.POS_RETRIES:
+                try:
+                    root.after(self.POS_RETRY_MS, lambda: self._retry_pos(text, tries + 1))
+                except Exception:
+                    pass
+            return
+        self._pos_asking = (text, scope)
+
+        def poll():
+            if getattr(self, '_pos_asking', None) != (text, scope):
+                return
+            try:
+                import analysis_async
+                present, value = analysis_async.plans_poll(self.app, scope)
+            except Exception:
+                present, value = False, None
+            if present and value is None:
+                try:
+                    root.after(self.POS_POLL_MS, poll)
+                except Exception:
+                    self._pos_asking = None
+                return
+            self._pos_asking = None
+            if not present:
+                try:                                       # ほかの頼みに替わった: 少し後にもう一度
+                    root.after(self.POS_RETRY_MS, lambda: self._retry_pos(text, tries + 1))
+                except Exception:
+                    pass
+                return
+            plan = (value or {}).get(text)
+            self._pos_runs = (text, list(plan[2]) if plan and len(plan) > 2 else [])
+            try:
+                if self.title.get('1.0', 'end-1c') == text:
+                    self.paint_pos()
+            except tk.TclError:
+                pass
+        try:
+            root.after(self.POS_POLL_MS, poll)
+        except Exception:
+            self._pos_asking = None
+
+    def _retry_pos(self, text, tries):
+        try:
+            if self.title.get('1.0', 'end-1c') != text or tries > self.POS_RETRIES:
+                return
+        except tk.TclError:
+            return
+        root = getattr(self.app, 'root', None)
+        if tries > 0 and root is not None and getattr(self, '_pos_asking', None) is None:
+            self._ask_pos(text, tries)
+
     def paint_pos(self, layout=True):
         """品詞の倍率と色（本文と同じ決まり）。解析・補正は通さない（形態素の切り分けだけ）。"""
         import pos_font
@@ -490,10 +575,11 @@ class TitleToc:
         if not text.strip():
             self._mirror_call('sync_title')
             return
-        try:
-            tokens = self.app.store._tokenize_fn(text)
-            runs = pos_font.spans(text, tokens)
-        except Exception:
+        runs = self._title_runs(text)
+        if runs is None:
+            self._mirror_call('sync_title')      # 品詞の切れ目は子に頼んだ（届いたら塗り直す）。それまでは品詞のフォント無し
+            if layout:
+                self.layout()
             return
         settings = getattr(self.app, 'settings', None)
         try:

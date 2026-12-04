@@ -302,9 +302,13 @@ class SessionStore:
         if not path or not os.path.exists(path):
             return False
         try:
-            with open(path, encoding='utf-8') as f:
-                data = json.load(f)
+            # 壊れていたら元のファイルを別名で残す（次の保存で書きかけが消えないように）・BOM 付きも読む
+            # （json_keep・CN_KEEP_BROKEN_JSON・CN_READ_JSON_BOM・2026-11-25）
+            import json_keep
+            data, _state = json_keep.read(path, want=dict)
         except Exception:
+            return False
+        if not isinstance(data, dict):
             return False
         if data.get('version') != SESSION_VERSION:
             return False

@@ -27,11 +27,13 @@ BOOKMARK_TAG = 'cn_ov_bookmark'
 
 
 def head_only(environ=None):
+    """縮小表示の色付きの絵文字を、タイトル・目次・ブックマークの行だけに重ねるか（CN_OVERVIEW_EMOJI_HEAD_ONLY=0 で全部の行）。"""
     environ = os.environ if environ is None else environ
     return environ.get('CN_OVERVIEW_EMOJI_HEAD_ONLY') != '0'
 
 
 def on(environ=None):
+    """縮小表示の中の絵文字を色付きで重ねるか（CN_OVERVIEW_EMOJI=0 で前の形＝白黒）。"""
     environ = os.environ if environ is None else environ
     return environ.get('CN_OVERVIEW_EMOJI') != '0'
 

@@ -70,7 +70,9 @@ class NearbyInvalidationTests(unittest.TestCase):
         remap=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='remap_pending_lines')
         import analysis_async
         import tab_analysis
-        scope={"analysis_async":analysis_async,"tab_analysis":tab_analysis}
+        # app._analyze は os.environ も読む（後から足された切り替え）。切り出して回す土台にも os を渡す（2026-11-30・期待は変えない）
+        import os
+        scope={"analysis_async":analysis_async,"tab_analysis":tab_analysis,"os":os}
         exec(compile(ast.Module(body=[remap,methods[0]],type_ignores=[]),'app.py','exec'),scope)
         class Ready(Exception):pass
         old=['line'+str(i) for i in range(10)]

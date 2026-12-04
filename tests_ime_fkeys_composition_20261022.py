@@ -61,7 +61,11 @@ class FunctionKeysDuringConversionTests(unittest.TestCase):
         self.a._layout_is_unified = lambda:False;self.a.result_view = tk.Text(self.root)
         self.a._dropdown = None;self.a._quick_win = None;self.a._f2_cycle = None
         a, b, c = self.line_start()
-        with a, b, c:
+        # 2026-11-20 うにさんの決まり（f5_predict）で、カーソルの右に字が無い所の F5 は「予測」を開く。この試験は確定の後に
+        # 左の語（打った行）へ行く道を見るので、予測を外して回す（2026-11-26 挙動関連担当・期待値は前のまま）
+        import os
+        predict_off = patch.dict(os.environ, {'CN_F5_PREDICT': '0'})
+        with a, b, c, predict_off:
             self.assertEqual(self.a._on_f2_candidates(self.key('F5')), 'break')
             before.assert_not_called();self.assertEqual(rows, [])
             self.wait(lambda:self.a._pending_bracket_composition is None)

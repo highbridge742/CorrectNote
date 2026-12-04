@@ -622,7 +622,8 @@ def _pickled(name, stamp, build):
     if path and os.path.exists(path):
         try:
             with open(path, 'rb') as stream:
-                saved, value = pickle.load(stream)
+                import safe_pickle   # 読んでよい種類だけ（2026-11-27）
+                saved, value = safe_pickle.load(stream)
             if saved != stamp:
                 value = None
         except Exception:

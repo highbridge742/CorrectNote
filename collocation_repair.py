@@ -926,6 +926,13 @@ def find(line, input_method='kana', guard=()):
                 continue
             out.append((s, e, None, False, reason))
             continue
+        if (not sure and verbs and not nouns and p == 'を' and len(opts) == 1 and kind == 'near'
+                and n.surface in words and __import__('os').environ.get('CN_COLLOC_VERB_NEAR_PURPLE') != '0'):
+            # 名詞＋を＋動詞 の動詞の読みを1打戻すと表の組が1つだけ在る（パンを吸う→買う）: 動詞はどれも身近なので
+            # 直さず紫だけ（2026-11-25 補正担当、うに タイピング検査・Fable 5.2 の提案 P5。正しい文4000行で を の組の
+            # 当たりは0）。CN_COLLOC_VERB_NEAR_PURPLE=0 で前のまま
+            out.append((s, e, None, False, reason))
+            continue
         if not sure:
             # 確かでない組（紙を切る／髪を切る・気をつける／火をつける・友達を持つ／待つ）の紫は、表に無い正しい組に
             # 多く当たる（2026-10-23 試験一式で 道を入る・予定を書く・糸を張る など）ので、表が広がるまで付けない

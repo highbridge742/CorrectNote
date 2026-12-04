@@ -116,6 +116,8 @@ _EXTRA_PARTICLES = frozenset((
     # **念押しの終助詞**（項目48-OU・2026-09-03。`だからってば`・
     # `私ったら`）。閉じた類
     'ってば', 'ったら',
+    # 限りの副助詞 きり（ふたりきりで・それきり。2026-11-27 補正担当、例文 Tatoeba の正しい文 少女とふたりきりで に紫）
+    'きり',
 ))
 
 # 機能語の追加ぶん（corrector の名簿に無い閉じた類。**ここに足しても
@@ -210,6 +212,8 @@ _PIECES = {
         ('ますまい', 'END'), ('まい', 'END'),
         ('た', 'TA'), ('て', 'TE'), ('た', 'IST'),      # たい はイ形容詞
         ('そう', 'SOU'), ('ながら', 'END'), ('つつ', 'END'),
+        # 連用形＋がち（遅刻しがちだ・忘れがちな）は そう と同じく だ・な・に が続く（2026-11-28 補正担当・例文の正しい文）
+        ('がち', 'SOU'),
         ('すぎ', 'E'),  # 48-AGP: continuative + excess, retaining ichidan endings
         ('なさい', 'END'), ('なさいます', 'END'), ('なさら', 'MZ'),
         ('なさっ', 'TSU'), ('なさる', 'END'),
@@ -1460,6 +1464,32 @@ def _double_native_verb_polite_tail_spans(line, store):
 _RENYOU_FINAL_KANA = frozenset('いきぎしじちぢにひびぴみりえけげせぜてでねへべぺめれ')
 _POLITE_FINAL_TAILS = ('ませんでした', 'ましょう', 'ますか', 'ました', 'ません', 'ます')
 _SENTENCE_CLOSERS = frozenset('。．.、，,！？!?」』）)】 \u3000\t\n')
+
+
+def _mizen_before_verb_spans(line):
+    """漢字を含む動詞の未然形（読ま・取り掛か）のすぐ後ろに、別の自立の動詞（する）が続く所。未然形の後ろは
+    ない・れる・せる などの助動詞・接尾だけで、自立の動詞は続かない（2026-11-28 補正担当: 重い行の答え
+    「取り掛かする」に紫が無かった）。CN_GRAMMAR_MIZEN_VERB=0 で前のまま"""
+    import os
+    if os.environ.get('CN_GRAMMAR_MIZEN_VERB') == '0' or not line:
+        return ()
+    try:
+        from morphology import tokenize
+        toks = list(tokenize(line))
+    except Exception:
+        return ()
+    out = []
+    for k in range(len(toks) - 1):
+        t, u = toks[k], toks[k + 1]
+        if t.pos != '動詞' or not str(t.pos_sub or '').startswith('自立') \
+                or t.infl_form not in ('未然形', '体言接続特殊２'):
+            continue
+        if not any(_is_kanji(c) for c in t.surface) or t.end != u.start:
+            continue
+        if u.pos != '動詞' or not str(u.pos_sub or '').startswith('自立'):
+            continue
+        out.append((t.start, u.end))
+    return tuple(out)
 
 
 def _polite_tail_after_non_renyou_spans(line):
@@ -2856,7 +2886,11 @@ def _impossible_connection_spans(line):
                 and nx is not None and nx.start == t.end and nx.pos == '名詞'):
             # 名詞と名詞の間に1字のフィラー（提出物＋ま＋締め切り）。の・が の打ち違いの跡（2026-10-30）
             a, b = p.start, nx.end
-        elif t.pos == '助詞' and t.surface == 'て' and (t.pos_sub or '').startswith('格助詞') and p.pos == '名詞':
+        elif (t.pos == '助詞' and t.surface == 'て' and (t.pos_sub or '').startswith('格助詞') and p.pos == '名詞'
+              # 何て（なんて: 何てきれいな・何て言った）は話し言葉の正しい形。CN_NANTE_OK=0 で前のまま（2026-11-27 補正担当、
+              # 例文 Tatoeba の正しい文 何てのどかな に紫）
+              and not (p.surface == '何' and (p.pos_sub or '').startswith('代名詞')
+                       and __import__('os').environ.get('CN_NANTE_OK') != '0')):
             # 名詞に 1字の て が格助詞として付く（状況＋て＋す・改札口＋て）。で の濁点が抜けた跡（2026-10-30）
             pass
         elif (t.pos == '助動詞' and t.surface == 'な' and t.base_form == 'だ'
@@ -2994,6 +3028,7 @@ def odd_kana_spans(line, dict_index=None, store=None, preserve_unknown_source=Tr
     out0.extend(_double_native_verb_polite_tail_spans(line, store))
     out0.extend(_terminal_polite_connective_spans(line, store))
     out0.extend(_polite_tail_after_non_renyou_spans(line))
+    out0.extend(_mizen_before_verb_spans(line))
     out0.extend(_bare_head_before_suru_spans(line, dict_index))
     out0.extend(_attributive_before_particle_spans(line))
     out0.extend(_broken_polite_tail_spans(line, dict_index))

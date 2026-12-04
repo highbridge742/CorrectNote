@@ -205,6 +205,9 @@ def child():
                 key = AC._key(hit)
                 with patch.object(w, 'winfo_pointerxy', lambda ev=ev: (ev.x_root, ev.y_root)), \
                         patch.object(w, 'winfo_width', lambda: 1000), patch.object(w, 'winfo_height', lambda: 1000):
+                    # マウスがこの語の上へ動いて止まった（12-01 13:53Z うにさん「キーを打ったあとはマウスカーソルを動かすまで
+                    # 表示しない」: 上の打鍵の後、動いたことにする・CN_HOVER_AFTER_KEY_STILL）
+                    a._hover_key_pointer = None
                     out[name + '_shown'] = AC.hover_show(a, w, key, dict(x=x, y=y, x_root=ev.x_root, y_root=ev.y_root))
                     # 2026-11-22 CN_HOVER_ASYNC: 一覧の中身は子への頼みを待たずに出し、答えが来てから組み立てる。出るまで待つ
                     end_wait = time.monotonic() + 3.0
@@ -236,6 +239,7 @@ def child():
                             out[name + '_selected'] = bool(parts['lb'].curselection())
                         out[name + '_down_new'] = AC.on_key(a, NS(keysym='Down', char=''))   # 07:34Z: 閉じて本文へ
                         out[name + '_down_closed'] = AC.passive(a) is None
+                        a._hover_key_pointer = None             # 下キーの後、マウスを動かして語の上に戻した（12-01 13:53Z）
                         AC.hover_show(a, w, key, dict(x=x, y=y, x_root=ev.x_root, y_root=ev.y_root))
                         end_wait = time.monotonic() + 3.0
                         while time.monotonic() < end_wait and (AC.passive(a) or {}).get('passive') != 'hover':
@@ -434,6 +438,11 @@ class HoverNoChildAsk(unittest.TestCase):
 class NounWarm(unittest.TestCase):
     # 2026-11-21（軽量化）: 行頭の予測の周りの名詞を、待ちの間に少しずつ数えて控える（答えは同じ関数・同じ行）
     def test_warm_fills_the_memo_in_steps(self):
+        # 2026-11-30 うにさん 23:45Z カード「作り替える」（本体が形態素の表を読まない形）: 行の名詞は解析の子の答えから取り、本体の
+        # 下ごしらえは無くなった（row_nouns・tests_row_nouns_child_20261130）。前の形（CN_ROW_NOUNS_CHILD=0）の下ごしらえをここで見る
+        p = mock.patch.dict(os.environ, {'CN_ROW_NOUNS_CHILD': '0'})
+        p.start()
+        self.addCleanup(p.stop)
         import tkinter as tk
         import f5_predict
         root = tk.Tk(); root.withdraw()
@@ -462,6 +471,9 @@ class NounWarm(unittest.TestCase):
         with mock.patch.dict(os.environ, {'CN_AUTO_NOUN_WARM': '0'}):
             AC.warm_nouns(app, text)
             self.assertIsNone(app._noun_warm_job)
+        p.stop()
+        AC.warm_nouns(app, text)
+        self.assertIsNone(app._noun_warm_job)                                    # 今の形: 本体は下ごしらえをしない
 
 
 class InTheApp(unittest.TestCase):

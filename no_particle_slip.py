@@ -43,6 +43,11 @@ def propose(text, input_method='kana'):
         if (os.environ.get('CN_NPS_ADJ_ATTR') != '0' and v.pos == '形容詞'
                 and (getattr(v, 'infl_form', '') or '').startswith('基本形')):
             continue
+        # 用言の後ろに接尾の名詞（大き｜さ・楽し｜み）が直に付くなら、後ろは名詞（くらいの大きさの箱: 2026-11-28 補正担当・
+        # 例文の正しい文）。CN_NPS_NOMINAL_SUFFIX=0 で前のまま
+        if (os.environ.get('CN_NPS_NOMINAL_SUFFIX') != '0' and i + 2 < len(toks) and toks[i + 2].start == v.end
+                and toks[i + 2].pos == '名詞' and (toks[i + 2].pos_sub or '').startswith('接尾')):
+            continue
         here = morphology.path_cost(text)
         if here is None:
             continue

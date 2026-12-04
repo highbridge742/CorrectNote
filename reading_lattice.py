@@ -37,6 +37,8 @@ import os
 import pickle
 import re
 
+import safe_pickle
+
 TABLE_VERSION = 2   # 2: 表を janome_import と同じ読み方で作る（2026-10-25）
 SUB_BASE, SUB_PER_DIST, EXTRA, SWAP = 3000, 1500, 3500, 3500
 UNKNOWN_COST = 10000          # 辞書に無い1字
@@ -148,7 +150,7 @@ def _load_compact(path, stamp):
     try:
         import compact_tables
         with gzip.open(path, 'rb') as f:
-            got_stamp, state = pickle.load(f)
+            got_stamp, state = safe_pickle.load(f)   # 読んでよい種類だけ（2026-11-27）
         if got_stamp != stamp + ('compact', COMPACT_VERSION):
             return None
         return (compact_tables.CompactLattice.from_state(state['table']),
@@ -211,7 +213,7 @@ def load(cache_path=None, rebuild=False, build=True):
     if not rebuild:
         try:
             with gzip.open(path, 'rb') as f:
-                got_stamp, got = pickle.load(f)
+                got_stamp, got = safe_pickle.load(f)
             if got_stamp == stamp:
                 table = got
         except Exception:

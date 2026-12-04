@@ -93,7 +93,7 @@ _LAST_BY_FRAME = [False]
 
 
 
-def choose(rd, prev_noun=None, prev_particle=None, no_object=False):
+def choose(rd, prev_noun=None, prev_particle=None, no_object=False, base_rank=False):
     """表記を1つ選ぶ（決まらなければ None）。前の 名詞＋助詞 の組で決めたときは _LAST_BY_FRAME[0] が True。"""
     import ime_reconvert as R
     _LAST_BY_FRAME[0] = False
@@ -133,11 +133,17 @@ def choose(rd, prev_noun=None, prev_particle=None, no_object=False):
                 return None
         except Exception:
             pass
-    ranked = sorted(faces, key=R._rank)
-    best = R._rank(ranked[0])
+    rank = R._rank
+    if base_rank:
+        # 活用した形（出そ 536）は、基本形の順位（出す 403）でも見る（かなに戻した所の動詞・2026-11-29）
+        def rank(f, _r=R._rank):
+            b = _base(f)
+            return min(_r(f), _r(b)) if b else _r(f)
+    ranked = sorted(faces, key=rank)
+    best = rank(ranked[0])
     if best > COMMON:
         return None
-    if len(ranked) > 1 and R._rank(ranked[1]) < best + GAP:
+    if len(ranked) > 1 and rank(ranked[1]) < best + GAP:
         # 一般の順位で差が小さいとき（うち → 打ち 463・撃ち 518）は、例文の組の数を表記の基本形ごとに足して比べる
         # （打つ 102・撃つ 18）。いちばん多いのが次の DOMINANT 倍以上で、TOTAL_MIN 以上あれば決める
         if os.environ.get('CN_WAGO_VERB_TOTALS') == '0':
@@ -278,15 +284,41 @@ def _odd_parse(words):
     return False
 
 
+def _in_reverted(s, e, same, reverted):
+    """s:e が かなに戻した所に掛かり、戻した所と元のままの所をつないだ中に収まるか"""
+    if not any(a < e and s < b for a, b in reverted):
+        return False
+    cover = sorted(list(same) + list(reverted))
+    pos = s
+    for a, b in cover:
+        if a <= pos < b:
+            pos = b
+            if pos >= e:
+                return True
+    return pos >= e
+
+
 def repair_line(line, result):
-    if (os.environ.get('CN_WAGO_VERB_KANJI') == '0' or not isinstance(result, dict) or not kana_only(line)
+    if (os.environ.get('CN_WAGO_VERB_KANJI') == '0' or not isinstance(result, dict)
             or not _kk_rule('wago_verb_kanji')):
         return result
     done = result.get('corrected') or line
     import reading_lattice as lat
     import difflib
+    ops0 = difflib.SequenceMatcher(None, line, done, autojunk=False).get_opcodes()
     # 元の行と同じ字の所（直しの入っていない所）だけを見る
-    same = [(o[3], o[4]) for o in difflib.SequenceMatcher(None, line, done, autojunk=False).get_opcodes() if o[0] == 'equal']
+    same = [(o[3], o[4]) for o in ops0 if o[0] == 'equal']
+    # 漢字の混じる行では、変換の打ち違いを補正がかなに戻した所（だ素佐生 → だそう）だけを見る。打った人は そこを
+    # 変換していたので、戻したかなの中の和語の動詞は漢字にする（2026-11-29 補正担当・タイピング検査）。
+    # 動詞は戻した所に掛かり、戻した所と元のままの所の中に収まるものだけ。CN_WAGO_VERB_REVERTED=0 で前のまま
+    reverted = None
+    if not kana_only(line):
+        if os.environ.get('CN_WAGO_VERB_REVERTED') == '0':
+            return result
+        reverted = [(o[3], o[4]) for o in ops0 if o[0] == 'replace' and any(_kanji(c) for c in line[o[1]:o[2]])
+                    and _hira(done[o[3]:o[4]])]
+        if not reverted:
+            return result
     new = done
     reps = []
     i = 0
@@ -335,7 +367,10 @@ def repair_line(line, result):
                         and os.environ.get('CN_WAGO_VERB_END_NOUN') != '0')
             if end_noun:
                 pos = '動詞'
-            if pos != '動詞' or len(rd) < 2 or not any(a <= s and e <= b for a, b in same) \
+            if reverted is not None and not _in_reverted(s, e, same, reverted):
+                prev.append((face, rd, pos, s, e))
+                continue
+            if pos != '動詞' or len(rd) < 2 or (reverted is None and not any(a <= s and e <= b for a, b in same)) \
                     or (heads is not None and s not in heads) \
                     or any(a < e - i and s - i < b for a, b, _w in adj):
                 prev.append((face, rd, pos, s, e))
@@ -387,8 +422,25 @@ def repair_line(line, result):
                 except Exception:
                     pass
             no_obj = not any(x[2] == '助詞' and x[1] == 'を' for x in prev) and not (i > 0 and done[:i].rstrip().endswith('を'))
-            pick = choose(rd, pn, pp, no_object=no_obj)
+            # 動詞（＋た・ない などの助動詞）がすぐ後ろの名詞に掛かる形（かった｜本）は、その名詞が目的語になれる
+            # （本を買った）ので、目的語を取らない使い方とは決めない（2026-11-30 補正担当・作った正しい文
+            # きのうかったほんを → 勝った本 にしていた）。CN_WAGO_VERB_RELCLAUSE=0 で前のまま
+            if no_obj and os.environ.get('CN_WAGO_VERB_RELCLAUSE') != '0':
+                kk = k + 1
+                while kk < len(words) and words[kk][2] == '助動詞':
+                    kk += 1
+                noun_next = (kk < len(words) and words[kk][2] == '名詞') or (
+                    kk == len(words) and j < len(done) and _kanji(done[j]))
+                if kk > k + 1 and noun_next and words[kk - 1][1] in ('た', 'だ', 'ない', 'ぬ'):
+                    no_obj = False
+            pick = choose(rd, pn, pp, no_object=no_obj,
+                          base_rank=reverted is not None and os.environ.get('CN_WAGO_VERB_REVERTED_BASE') != '0')
             if end_noun and not _LAST_BY_FRAME[0]:
+                pick = None
+            # かなに戻した所では、前に 名詞＋を/に があるのに例文の組で決まらない表記は置かない（後ろの組の守り
+            # _frame_guard が行ごと元に戻して、打ち違いの漢字が残る: コートを｜だそう）
+            if (reverted is not None and before and before[2] == '助詞' and before[1] in ('を', 'に')
+                    and not _LAST_BY_FRAME[0]):
                 pick = None
             # 組（手紙を書く）で決めた表記は、同じ読みの名詞（下記）より確か。名詞との比べは組の無い時だけ
             # すぐ後ろが動詞にしか付かない語（まし・ませ・て・た）なら名詞とは読めないので、名詞との比べはしない
@@ -402,7 +454,7 @@ def repair_line(line, result):
             if pick and pick != rd:
                 reps.append((s, e, pick))
             prev.append((face, rd, pos, s, e))
-        if not any(i <= a < j for a, _b, _f in reps) and os.environ.get('CN_WAGO_VERB_COMPOUND') != '0':
+        if reverted is None and not any(i <= a < j for a, _b, _f in reps) and os.environ.get('CN_WAGO_VERB_COMPOUND') != '0':
             got = _noun_renyou(run)
             if got and any(a <= i + got[0] and i + got[1] <= b for a, b in same):
                 reps.append((i + got[0], i + got[1], got[2]))

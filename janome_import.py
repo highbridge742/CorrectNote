@@ -34,11 +34,18 @@ import sys
 import re
 import os
 
+# janome.tokenizer（import 約17MB）は Tokenizer を作る時まで読まない（2026-11-30・挙動関連担当の依頼）。
+# ここでは janome の包みがあるかだけを見る。Tokenizer() は前と同じ呼び方で本物を返す。
 try:
-    from janome.tokenizer import Tokenizer
+    import janome as _janome_package  # noqa: F401
     HAS_JANOME = True
 except Exception:
     HAS_JANOME = False
+
+
+def Tokenizer(*args, **kwargs):
+    from janome.tokenizer import Tokenizer as _Tokenizer
+    return _Tokenizer(*args, **kwargs)
 
 # janome の辞書を読む処理は、複数のスレッドから同時に走らせない。
 # ここで作る Tokenizer は morphology.py のものとは別インスタンスだが、

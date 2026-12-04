@@ -9,13 +9,17 @@ class InputPendingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         tree=ast.parse(Path(__file__).with_name('app.py').read_text(encoding='utf-8'))
-        wanted={'_analyze_chunk','_analyze_if_changed'}
+        wanted={'_analyze_chunk','_analyze_chunk_body','_analyze_if_changed'}
         functions=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name in wanted]
         import analysis_async
         import analysis_work_app as input_work
         import os
         cls.scope={'analysis_async':analysis_async,'input_work':input_work,'os':os}
         exec(compile(ast.Module(body=functions,type_ignores=[]),'app.py','exec'),cls.scope)
+        # 2026-11-30 から _analyze_chunk は中身（_analyze_chunk_body）を例外の受けで包む形（tests_chunk_error_resume_20261130）。
+        # この試験が見るのは中身の決まりなので、中身を直に呼ぶ
+        if '_analyze_chunk_body' in cls.scope:
+            cls.scope['_analyze_chunk']=cls.scope['_analyze_chunk_body']
 
     def test_recent_input_does_not_pause_the_worker_transport(self):
         class Dispatched(Exception):pass

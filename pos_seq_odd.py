@@ -16,6 +16,10 @@
   (n) 文の終わりの接続詞で、前が 格助詞＋名詞                               連絡を｜四肢｜また（2026-11-07）
   (o) 副助詞のすぐ後ろの ください                                          だって｜ください（2026-11-07）
   (m) 自立の動詞の終止形のすぐ後ろの を                                       フフ行く｜を｜出した（2026-11-07）
+  (s) 名詞・連体詞のすぐ後ろの平仮名の動詞（連用形でない）に て・た                自転車｜くやめ｜て（2026-11-25）
+  (u) 動詞・助動詞のすぐ後ろの複数の接尾 ら・たち・ども                         空気を入れ｜ら（2026-11-27）
+  (v) 係助詞 も のすぐ後ろの格助詞（が は除く）                                 重いん｜もで（2026-11-27）
+  (t) 過去の た のすぐ後ろの まで で文が切れる                                  疲れていた｜まで｜、（2026-11-25）
   (l) 名詞のすぐ後ろの接続助詞 ので・のに（な・だ を挟まない）                台所｜ので｜金を（2026-11-07）
   (p) 動詞に付く助動詞が名詞・助詞のすぐ後ろ                                 相談｜た・駆使｜ました（2026-11-07）
   (k) かなとして続かない小書き（お｜ゃ）・付く先の無い ゛゜（kana_rules.bad_spots の 続き・濁点）  おゃく様・休たん゛
@@ -121,6 +125,34 @@ def _te_phrase_start(toks, i):
     return toks[j].start
 
 
+def _all_hira(s):
+    return bool(s) and all('ぁ' <= c <= 'ゖ' for c in s)
+
+
+def _in_kana_word(line, a, b):
+    """[a, b) を含むひらがなの並び（3字以上）が、表の語の読み（ひらがな＝平仮名）か。解析がかなで書いた語を
+    動詞＋接尾（ひ｜ら）に切っただけ（2026-12-01 うにの誤判定タブ）。CN_POS_SEQ_KANA_WORD=0 で見ない"""
+    if os.environ.get('CN_POS_SEQ_KANA_WORD') == '0' or not _all_hira(line[a:b]):
+        return False
+    try:
+        import reading_lattice as lat
+        lat.load()
+    except Exception:
+        return False
+    lo, hi = a, b
+    while lo > 0 and a - lo < 4 and '\u3041' <= line[lo - 1] <= '\u3096':
+        lo -= 1
+    while hi < len(line) and hi - b < 4 and '\u3041' <= line[hi] <= '\u3096':
+        hi += 1
+    for i in range(lo, a + 1):
+        for j in range(hi, b - 1, -1):
+            if j - i < 3:
+                continue
+            if any(p_ == '名詞' and any('一' <= c <= '鿿' for c in f) for f, _l, _r, _c, p_ in lat._table.get(line[i:j], ())):
+                return True
+    return False
+
+
 def spots(line):
     """[(start, end, 理由)]"""
     from morphology import tokenize
@@ -135,6 +167,22 @@ def spots(line):
         elif (p is not None and p.end == t.start and _te_suffix(toks, i)):
             out.append((_te_phrase_start(toks, i), t.end, f'「{p.surface}」のすぐ後ろに接尾の「{t.surface}」は続きません'))
             _TE_SUFFIX_SPANS.append(out[-1][:2])
+        elif (t.pos == '名詞' and (t.pos_sub or '').startswith('接尾') and t.surface in ('ら', 'たち', 'ども', '達')
+              and p is not None and p.pos in ('動詞', '助動詞') and p.end == t.start
+              and os.environ.get('CN_POS_SEQ_VERB_PLURAL') != '0'
+              and not _in_kana_word(line, p.start, t.end)):
+            # (u) 動詞・助動詞のすぐ後ろの複数の接尾 ら・たち・ども（空気を入れ｜ら: 複数の接尾は名詞に付く。入れた の
+            # 1打違いかもしれない）。2026-11-27 補正担当 bench one_slip-36。正しい文4000行で当たり0
+            out.append((p.start, t.end, f'「{p.surface}」のすぐ後ろに接尾の「{t.surface}」は続きません'))
+        elif (p is not None and p.pos == '助詞' and p.surface == 'も' and (p.pos_sub or '').startswith('係助詞')
+              and t.pos == '助詞' and (t.pos_sub or '').startswith('格助詞') and t.surface != 'が'
+              and p.end == t.start and os.environ.get('CN_POS_SEQ_MO_CASE') != '0'):
+            # (v) 係助詞 も のすぐ後ろの格助詞（重いん｜もで: 格助詞は も の前に付く。でも・にも の順。誰もが は除く）
+            # 2026-11-27 補正担当 bench one_slip-195。正しい文4000行で当たり0
+            # 前が1字のかな（重い｜ん｜もで）なら、その字も紫に含める（打ち違いはその字の打鍵にもまたがりうる）
+            q = toks[i - 2] if i >= 2 else None
+            a = q.start if (q is not None and q.end == p.start and len(q.surface) == 1 and _hira(q.surface)) else p.start
+            out.append((a, t.end, f'「も」のすぐ後ろに「{t.surface}」は続きません'))
         elif t.pos == '感動詞' and len(t.surface) == 1 and _hira(t.surface) and not head:
             out.append((t.start, t.end, f'文の途中の「{t.surface}」は前後の語とつながりません'))
         elif (p is not None and p.pos == '助動詞' and p.surface in ('です', 'だ') and p.end == t.start
@@ -142,6 +190,51 @@ def spots(line):
               and t.pos in ('動詞', '形容詞') and (t.pos_sub or '').startswith('自立')
               and not (_hira(t.surface) and t.surface.endswith('っ'))):
             out.append((p.start, t.end, f'「{p.surface}」のすぐ後ろに「{t.surface}」は続きません'))
+    # (w) 漢字1字の語のすぐ後ろに、同じ漢字で始まる動詞・形容詞（入｜入れ・見｜見え）: IME で同じ字を2度確定した跡。
+    # 重ねた字が1語（人人・時時・代代）なら解析が1語に読むので当たらない。2026-11-29 補正担当・うにのタイピング検査
+    # （正しい文 8000 行・誤字の束 692 行で当たり0）。CN_POS_SEQ_DOUBLE_KANJI=0 で見ない
+    if os.environ.get('CN_POS_SEQ_DOUBLE_KANJI') != '0':
+        for p, t in zip(toks, toks[1:]):
+            if (len(p.surface) == 1 and '一' <= p.surface <= '鿿' and p.end == t.start
+                    and t.surface[:1] == p.surface and t.pos in ('動詞', '形容詞')):
+                out.append((p.start, t.end, f'「{p.surface}」が2度続いています（同じ字を2度確定したかもしれません）'))
+    # (y) て・で で始まり動詞を含む並びが、すぐ後ろにもう一度同じ字で続く（して｜いる｜て｜いる: 打った文節を2度確定した跡）。
+    # 2026-11-29 補正担当・うにのタイピング検査。CN_POS_SEQ_REPEAT_TE=0 で見ない
+    if os.environ.get('CN_POS_SEQ_REPEAT_TE') != '0':
+        for i in range(len(toks)):
+            for k in (2, 3):
+                a_, b_ = toks[i:i + k], toks[i + k:i + 2 * k]
+                if len(b_) < k or a_[0].surface not in ('て', 'で') or a_[0].pos != '助詞':
+                    continue
+                if [t.surface for t in a_] != [t.surface for t in b_] or not any(t.pos == '動詞' for t in a_):
+                    continue
+                if any(x.end != y.start for x, y in zip(a_ + b_, (a_ + b_)[1:])):
+                    continue
+                out.append((b_[0].start, b_[-1].end, f'「{"".join(t.surface for t in a_)}」が2度続いています'))
+                break
+    # (aa) 接続助詞 ば のすぐ後ろの 係助詞・格助詞（離せば｜は）。ば の後ろには文が続くので、助詞から始まることは無い
+    # （正しい文 8000 行で ば の後ろの助詞は なあ だけ。2026-11-29 補正担当・うにのタイピング検査）。CN_POS_SEQ_BA_PARTICLE=0 で見ない
+    if os.environ.get('CN_POS_SEQ_BA_PARTICLE') != '0':
+        for i in range(1, len(toks) - 1):
+            t, n_ = toks[i], toks[i + 1]
+            if (t.surface == 'ば' and t.pos == '助詞' and (t.pos_sub or '').startswith('接続助詞') and t.end == n_.start
+                    and n_.pos == '助詞' and n_.surface in ('は', 'が', 'を', 'に', 'の', 'で', 'と', 'へ')
+                    and toks[i - 1].pos in ('動詞', '助動詞', '形容詞') and toks[i - 1].end == t.start):
+                if (n_.surface == 'と' and os.environ.get('CN_POS_SEQ_BA_TO_QUOTE') != '0' and i + 2 < len(toks)
+                        and toks[i + 2].pos == '動詞' and toks[i + 2].start == n_.end):
+                    # 〜ればと＋動詞（できればと思う・間に合えばと願う）は、ば の節を と で引く普通の言い方
+                    # （2026-12-03 うにの誤判定タブ）。CN_POS_SEQ_BA_TO_QUOTE=0 で前のまま
+                    continue
+                out.append((t.start, n_.end, f'「ば」のすぐ後ろに「{n_.surface}」は続きません'))
+    # (ab) 名詞のすぐ後ろの、語幹の無い形容詞の切れ端（地理｜く｜なって: 解析は くい の活用と読む）。形容詞の語尾を打った
+    # 所が名詞に変換された跡（足りなく → 地理く）。子供くい（食い）のように くい そのものは除く（正しい文 8000 行で当たり0）。
+    # 2026-11-29 補正担当。CN_POS_SEQ_KUI_STUB=0 で見ない
+    if os.environ.get('CN_POS_SEQ_KUI_STUB') != '0':
+        for i in range(1, len(toks)):
+            t, p_ = toks[i], toks[i - 1]
+            if (t.pos == '形容詞' and t.base_form == 'くい' and t.surface != 'くい' and p_.pos == '名詞'
+                    and p_.end == t.start):
+                out.append((p_.start, t.end, f'「{p_.surface}」のすぐ後ろに「{t.surface}」は続きません'))
     # (n) 行（文）の終わりの接続詞で、前が 格助詞＋名詞（連絡を｜四肢｜また）
     if os.environ.get('CN_POS_SEQ_ENDCONJ') != '0':
         for i, t in enumerate(toks):
@@ -164,9 +257,28 @@ def spots(line):
               and toks[i + 1].pos == '動詞' and (toks[i + 1].pos_sub or '').startswith('自立')):
             out.append((t.start, t.end, f'「{p.surface}」と「{toks[i + 1].surface}」の間の「{t.surface}」は語になりません'))
         elif (t.surface in ('ので', 'のに') and t.pos == '助詞' and t.pos_sub == '接続助詞' and p.pos == '名詞'
-              and not (p.pos_sub or '').startswith('非自立') and os.environ.get('CN_POS_SEQ_NODE') != '0'):
+              and not (p.pos_sub or '').startswith('非自立') and os.environ.get('CN_POS_SEQ_NODE') != '0'
+              and not (t.surface == 'ので' and '副詞可能' in (p.pos_sub or '')
+                       and os.environ.get('CN_POS_SEQ_NODE_TIME') != '0')):
             # (l) 名詞のすぐ後ろの接続助詞 ので・のに（な・だ を挟まない: 台所｜ので）
+            # 時を表す名詞（今・昨日・前）の ので は「今の（物）で」と読める（今ので最後）。CN_POS_SEQ_NODE_TIME=0 で前のまま
             out.append((p.start, t.end, f'「{p.surface}」のすぐ後ろに「{t.surface}」は続きません'))
+        elif (p.pos == '動詞' and _all_hira(p.surface) and getattr(p, 'infl_form', '') not in ('連用形', '連用タ接続', '')
+              and ((t.pos == '助詞' and (t.pos_sub or '').startswith('接続助詞')
+                    and t.surface in ('て', 'で', 'たり', 'だり', 'ても', 'でも'))
+                   or (t.pos == '助動詞' and t.base_form == 'た'))
+              and p.end == t.start and i >= 2 and toks[i - 2].end == p.start and toks[i - 2].pos in ('名詞', '連体詞')
+              and not ((p.base_form or '').endswith('する') and p.surface.endswith('し'))
+              and os.environ.get('CN_POS_SEQ_TE_FORM') != '0'):
+            # (s) 名詞・連体詞のすぐ後ろの平仮名の動詞が連用形でないのに て・た が付く（自転車｜くやめ｜て・この｜ぼ｜た）
+            # 2026-11-25 補正担当、うに タイピング検査・Fable 5.2。正しい文4000行で当たり0
+            out.append((p.start, t.end, f'「{p.surface}」のすぐ後ろに「{t.surface}」は続きません'))
+        elif (t.surface == 'まで' and t.pos == '助詞' and p.pos == '助動詞' and p.base_form == 'た' and p.end == t.start
+              and (i + 1 == len(toks) or toks[i + 1].pos == '記号')
+              and os.environ.get('CN_POS_SEQ_TA_MADE') != '0'):
+            # (t) 過去の た のすぐ後ろの まで で文が切れる（疲れていた｜まで｜、: ので の1打違いかもしれない）
+            # 2026-11-25 補正担当、うに タイピング検査・Fable 5.2。正しい文4000行で当たり0。したまでだ は続く語で除く
+            out.append((p.start, t.end, f'「{p.surface}」のすぐ後ろの「まで」で文が切れています（「ので」の打ち違いかもしれません）'))
         elif (t.surface == 'を' and t.pos == '助詞' and p.pos == '動詞' and (p.pos_sub or '').startswith('自立')
               and getattr(p, 'infl_form', '') == '基本形' and os.environ.get('CN_POS_SEQ_VO') != '0'
               and not (i + 1 < len(toks) and toks[i + 1].base_form in ('得る', '得'))

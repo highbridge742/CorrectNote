@@ -49,6 +49,11 @@ class Work:
     calculations:tuple=()
 
 
+def _keep_keyed_on():
+    import os
+    return os.environ.get('CN_KEEP_KEYED_COMMIT')!='0'
+
+
 class Document:
     """Only the current text and its live ranges; no edit log, times or counts."""
     def __init__(self,owner,text=''):
@@ -116,6 +121,13 @@ class Document:
             lo,hi,reading=core
             surface=surface[lo:hi];start,end=start+lo,start+hi
             strokes=shifts=()   # the keys were for the whole commit, not for this part of it
+        if not strokes and _keep_keyed_on():
+            # 同じ確定が2つの道で届く（Windows の知らせ＝キーつき・定期の確認＝キー無し）。同じ範囲・同じ字・同じ読みを
+            # キーつきで覚えていれば、キー無しで上書きしない（2026-12-01 うにさん・CN_KEEP_KEYED_COMMIT・
+            # 試験 tests_keep_keyed_commit_20261201）。読みが違えば届いた読み（IME の読み）を採る
+            if any(x.start==start and x.end==end and x.surface==surface and x.reading==reading and x.strokes
+                   for x in self.occurrences):
+                return False
         entry=Occurrence(start,end,surface,reading,tuple(strokes),tuple(shifts) if strokes else ())
         live=tuple(x for x in self.occurrences if x.end<=start or end<=x.start)+(entry,)
         live=tuple(sorted(live,key=lambda x:(x.start,x.end,x.reading)))

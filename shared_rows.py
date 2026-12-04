@@ -94,6 +94,8 @@ def take_for(app, task, context, attested):
     """For a 'line' task about to be sent: the answer another row with the same inputs already has, or None."""
     if not ENABLED or task.get('kind') != 'line' or task.get('nearby') is None:
         return None
+    if task.get('tab_words') or task.get('tab_words_rows') is not None:
+        return None         # 周りでよく使われた語（表記ゆれの統一・spelling_unify）で直す打った行は、分け合わない
     rows = getattr(app, '_shared_rows', None)
     if not rows or not rows.rows:
         return None

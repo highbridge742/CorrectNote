@@ -127,6 +127,18 @@ class BrokenShape(unittest.TestCase):
         with _Env(CN_STRAY_SYMBOL_PAIRED='0'):
             self.assertIn('文の途中に記号が混じっています', self._why('もし**強くしたい**なら'))
 
+    def test_lone_common_noun_before_adverb(self):
+        line = 'さっき見た子めっちゃ速かった'
+        self.assertNotIn('1字だけ浮いています', self._why(line))
+        with _Env(CN_BROKEN_LONE_COMMON='0'):
+            self.assertIn('1字だけ浮いています', self._why(line))
+
+    def test_head_symbol(self):
+        self.assertIn('文の頭に記号が混じっています', self._why('雨は止んだ。=の色が青い'))
+        self.assertNotIn('文の頭に記号が混じっています', self._why('＆という記号を使う'))
+        with _Env(CN_STRAY_SYMBOL_HEAD='0'):
+            self.assertNotIn('文の頭に記号が混じっています', self._why('雨は止んだ。=の色が青い'))
+
     def test_sahen_shi_renyo(self):
         self.assertNotIn('動詞のつながりが変です', self._why('運動し走る'))
         with _Env(CN_BROKEN_SHI_RENYO='0'):
@@ -1699,6 +1711,2286 @@ class EatsParticle(unittest.TestCase):
         self.assertFalse(F._eats_particle('設定をっ変更する。', '設定を変更する。', det))
         with _Env(CN_FSO_EATS_PARTICLE='0'):
             self.assertFalse(F._eats_particle('設定をっ変更する。', '設定よん変更する。', det))
+
+
+class KanaKanjiSlip(unittest.TestCase):
+    def test_kana_word_tail_slip(self):
+        import kana_kanji_slip as K
+        line = '詳しくはのち保持改めて伝えます'
+        got = K.fix(line, {'corrected': line, 'odd_spans': []})
+        self.assertEqual(got['corrected'], '詳しくは後ほど改めて伝えます')
+        # サ変の名詞に する が続く普通の書き方は見ない
+        line2 = '詳しくはのち保持する'
+        self.assertEqual(K.fix(line2, {'corrected': line2})['corrected'], line2)
+        with _Env(CN_KANA_KANJI_SLIP='0'):
+            self.assertEqual(K.fix(line, {'corrected': line})['corrected'], line)
+
+
+class DropAmbiguity(unittest.TestCase):
+    def test_two_ways_to_drop(self):
+        import drop_ambiguity as D
+        line = '森でまわ寄ってしまった'
+        got = D.check(line, {'corrected': '森で廻ってしまった', 'details': [['まわ寄', '廻', 'かな入力']]})
+        self.assertEqual((got['corrected'], got['odd_spans']), (line, [(2, 5)]))
+        # 同じ読みの別の表記への直しは見ない
+        same = D.check('専制の話', {'corrected': '先生の話'})
+        self.assertEqual(same['corrected'], '先生の話')
+        with _Env(CN_DROP_AMBIGUITY='0'):
+            self.assertEqual(D.check(line, {'corrected': '森で廻ってしまった'})['corrected'], '森で廻ってしまった')
+
+
+class EatsParticleAlways(unittest.TestCase):
+    def test_respell_eating_kakari_particle(self):
+        import fixed_still_odd as F
+        line = '四月公園はさな祭りです。'
+        r = {'corrected': '四月公園橋な祭りです。', 'details': [['はさ', '橋', F.RESPELL[0]]],
+             'odd_spans': [], 'odd_reasons': []}
+        got = F._eats_particle_back(line, r)
+        self.assertEqual(got['corrected'], line)
+        self.assertTrue(got['odd_spans'])
+        with _Env(CN_FSO_EATS_PARTICLE_ALWAYS='0'):
+            self.assertIsNone(F._eats_particle_back(line, r))
+
+
+class SameReadingNoun(unittest.TestCase):
+    def test_rare_to_common_noun(self):
+        import dict_word_keep as K
+        self.assertTrue(K._rare_to_common_noun('来襲', '来週'))
+        self.assertFalse(K._rare_to_common_noun('来週', '来襲'))
+
+
+class BracketSameKey(unittest.TestCase):
+    def test_ascii_closer_on_same_key(self):
+        import bracket_same_key as B
+        line = '次に「保存}を押す'
+        self.assertEqual(B.fix(line, {'corrected': line})['corrected'], '次に「保存」を押す')
+        # 行に ASCII の開きが在れば見ない
+        line2 = 'b[1]と「出力]する'
+        self.assertEqual(B.fix(line2, {'corrected': line2})['corrected'], line2)
+        with _Env(CN_BRACKET_SAME_KEY='0'):
+            self.assertEqual(B.fix(line, {'corrected': line})['corrected'], line)
+
+
+class NumericCounterSlip(unittest.TestCase):
+    def test_counter_one_key(self):
+        import numeric_counter_slip as N
+        line = '1998るんの夏に旅行した。'
+        r = {'corrected': line, 'odd_spans': [(4, 5), (5, 6)], 'odd_reasons': []}
+        self.assertEqual(N.fix(line, r)['corrected'], '1998年の夏に旅行した。')
+        with _Env(CN_NUMERIC_COUNTER_SLIP='0'):
+            self.assertEqual(N.fix(line, r)['corrected'], line)
+
+
+class KanaKataMix(unittest.TestCase):
+    def test_mixed_run_to_loanword(self):
+        import kana_kata_mix as K
+        V = {'かれーらいす': 'カレーライス', 'ちぇっくいん': 'チェックイン'}
+        import loanword as LW
+        old = LW._katakana_targets
+        LW._katakana_targets = lambda store: V
+        try:
+            line = '夜はカレーらいすにした。'
+            self.assertEqual(K.fix(line, {'corrected': line}, None)['corrected'], '夜はカレーライスにした。')
+            # 別の段が並びの中を書き換えていても、表の語にそのまま一致するなら片仮名の語に
+            V['めーるあどれす'] = 'メールアドレス'
+            line3 = '連絡はメールあどれすへ'
+            got = K.fix(line3, {'corrected': '連絡はメールあれどすへ', 'odd_spans': []}, None)
+            self.assertEqual(got['corrected'], '連絡はメールアドレスへ')
+            line2 = 'パンとミルクを買う。'
+            self.assertEqual(K.fix(line2, {'corrected': line2}, None)['corrected'], line2)
+            with _Env(CN_KANA_KATA_MIX='0'):
+                self.assertEqual(K.fix(line, {'corrected': line}, None)['corrected'], line)
+        finally:
+            LW._katakana_targets = old
+
+
+class CollocVerbNearPurple(unittest.TestCase):
+    def test_verb_one_key_pair_purple(self):
+        import collocation_repair as C
+        line = '朝はパンを吸ってから出かけた。'
+        found = [x for x in C.find(line, 'kana') if x[2] is None]
+        self.assertTrue(any(line[s:e] == '吸っ' for s, e, *_ in found))
+        with _Env(CN_COLLOC_VERB_NEAR_PURPLE='0'):
+            self.assertFalse([x for x in C.find(line, 'kana') if line[x[0]:x[1]] == '吸っ'])
+
+
+class PosSeqTeFormTaMade(unittest.TestCase):
+    def test_spots(self):
+        import pos_seq_odd as P
+        self.assertTrue(any('くやめ' in r for *_x, r in P.spots('雨なので外出くやめておく。')))
+        self.assertTrue(any('まで' in r for *_x, r in P.spots('眠かったまで、早く寝た。')))
+        self.assertFalse(P.spots('頼まれたことをしたまでだ。'))
+        with _Env(CN_POS_SEQ_TE_FORM='0', CN_POS_SEQ_TA_MADE='0'):
+            self.assertFalse([x for x in P.spots('雨なので外出くやめておく。') if 'くやめ' in x[2]])
+
+
+class PotentialKeep(unittest.TestCase):
+    def test_potential_form_kept(self):
+        import potential_keep as K
+        line = '鼻づまりで香りが嗅げない。'
+        got = K.keep(line, {'corrected': '鼻づまりで香りが外科ない。', 'details': [['嗅げ', '外科', 'かな入力']],
+                            'odd_spans': [], 'odd_reasons': []})
+        self.assertEqual(got['corrected'], line)
+        # 仮定形＋ば は見ない
+        line2 = '香りを嗅げば分かる。'
+        r2 = {'corrected': line2, 'odd_spans': [(5, 7)], 'odd_reasons': []}
+        self.assertEqual(K.keep(line2, r2)['odd_spans'], [(5, 7)])
+        line3 = '変な書き方しないで。'
+        got3 = K.keep('変な飲み方しないで。', {'corrected': '変な飲みポアしないで。', 'details': [['方', 'ポア', 'かな入力']]})
+        self.assertEqual(got3['corrected'], '変な飲み方しないで。')
+        with _Env(CN_POTENTIAL_KEEP='0'):
+            self.assertEqual(K.keep(line, {'corrected': '鼻づまりで香りが外科ない。'})['corrected'], '鼻づまりで香りが外科ない。')
+
+
+class EatsParticlePair(unittest.TestCase):
+    def test_second_particle_eaten(self):
+        import fixed_still_odd as F
+        self.assertTrue(F._eats_particle_pair('兄とで車を洗った。', '兄と打者を洗った。'))
+        self.assertIsNone(F._eats_particle_pair('本をを読む。', '本を読む。'))
+        with _Env(CN_FSO_EATS_PARTICLE_PAIR='0'):
+            self.assertIsNone(F._eats_particle_pair('兄とで車を洗った。', '兄と打者を洗った。'))
+
+
+class StillOddBack(unittest.TestCase):
+    def test_kanji_rewrite_still_odd(self):
+        import fixed_still_odd as F
+        line = '広い客間に通された。'
+        got = F._still_odd_back(line, {'corrected': '広い客に通された。', 'odd_spans': [(2, 4)]})
+        self.assertEqual(got['corrected'], line)
+        # 紫の残らない直し・かなの所の直しは見ない
+        self.assertIsNone(F._still_odd_back(line, {'corrected': '広い客に通された。', 'odd_spans': []}))
+        self.assertIsNone(F._still_odd_back('りようする', {'corrected': '利用する', 'odd_spans': [(0, 2)]}))
+        with _Env(CN_FSO_STILL_ODD_BACK='0'):
+            self.assertIsNone(F._still_odd_back(line, {'corrected': '広い客に通された。', 'odd_spans': [(2, 4)]}))
+
+
+class FormalNounKeep(unittest.TestCase):
+    def test_predicate_formal_noun(self):
+        import formal_noun_keep as F
+        r = lambda: {'corrected': 'これで言い訳だよ。', 'details': [['いいわけ', '言い訳', '読みの区切り']]}
+        self.assertEqual(F.keep('これでいいわけだよ。', r())['corrected'], 'これでいいわけだよ。')
+        r2 = {'corrected': 'また言い訳をした。', 'details': [['いいわけ', '言い訳', '読みの区切り']]}
+        self.assertEqual(F.keep('またいいわけをした。', r2)['corrected'], 'また言い訳をした。')
+        with _Env(CN_FORMAL_NOUN_KEEP='0'):
+            self.assertEqual(F.keep('これでいいわけだよ。', r())['corrected'], 'これで言い訳だよ。')
+
+
+class KanjiToParticleBack(unittest.TestCase):
+    def test_kanji_head_to_particle(self):
+        import still_odd_back as B
+        import fixed_still_odd as F
+        line = '青い外鰓が見える。'
+        r = {'corrected': '青いが怒りが見える。', 'details': [['外鰓', 'が怒り', F.RESPELL[0]]], 'odd_spans': []}
+        got = B.kanji_to_particle_back(line, r)
+        self.assertEqual(got['corrected'], line)
+        r2 = {'corrected': '青い空が見える。', 'details': [['青い外', '青い空', F.RESPELL[0]]], 'odd_spans': []}
+        self.assertIsNone(B.kanji_to_particle_back('青い外が見える。', r2))
+        with _Env(CN_KANJI_TO_PARTICLE_BACK='0'):
+            self.assertIsNone(B.kanji_to_particle_back(line, r))
+
+
+class LatticeCutMixed(unittest.TestCase):
+    def test_cut_prefix_word(self):
+        import kana_lattice_place as K
+        self.assertTrue(K._cuts_word('あそこがお前の席だ。', 3, 5))
+        self.assertTrue(K._cuts_word('あそこがお店だ。', 3, 5))
+        with _Env(CN_LATTICE_CUT_MIXED='0'):
+            self.assertFalse(K._cuts_word('あそこがお店だ。', 3, 5))
+
+
+class DropLoneReasons(unittest.TestCase):
+    def test_reason_without_mark(self):
+        import still_odd_back as B
+        r = {'corrected': 'x', 'odd_spans': [(0, 1)], 'odd_reasons': [(0, 1, 'a'), (3, 4, 'b')]}
+        self.assertEqual(B.drop_lone_reasons(r)['odd_reasons'], [(0, 1, 'a')])
+        with _Env(CN_DROP_LONE_REASONS='0'):
+            self.assertEqual(len(B.drop_lone_reasons(r)['odd_reasons']), 2)
+
+
+class LatticeKanaUsualRun(unittest.TestCase):
+    def test_kana_usual_run(self):
+        import kana_lattice_place as K
+        self.assertTrue(K._kana_usual_run('ころきれい'))
+        self.assertFalse(K._kana_usual_run('こうえんかいじょう'))
+        with _Env(CN_LATTICE_PAIR_KANA_USUAL='0'):
+            self.assertFalse(K._kana_usual_run('ころきれい'))
+
+
+class KanaHeadWago(unittest.TestCase):
+    def test_typed_head_and_tail(self):
+        import kana_keep as K
+        import correction_entry as CE
+        self.assertTrue(K._typed_kana_head('くだ対', '下さい', 'ください'))
+        self.assertFalse(K._typed_kana_head('く対', '下さい', 'ください'))
+        self.assertEqual(K.wago_kana_respell('会議のでん輪', '会議の電話'), '会議の電話')
+        self.assertEqual(K.wago_kana_respell('待ってくだ対', '待って下さい'), '待ってください')
+        self.assertTrue(CE._kana_word_tail('待ってください', 5, 7))
+        self.assertFalse(CE._kana_word_tail('お昼に食べる', 2, 3))
+        with _Env(CN_RESPELL_WAGO_KANA_HEAD='0', CN_RESPELL_KEEP_COMMON_TAIL='0'):
+            self.assertFalse(K._typed_kana_head('くだ対', '下さい', 'ください'))
+            self.assertFalse(CE._kana_word_tail('待ってください', 5, 7))
+
+
+class StillOddAuxKana(unittest.TestCase):
+    def test_aux_verb_in_kanji(self):
+        import fixed_still_odd as F
+        self.assertIsNone(F.still_odd('暑くなって来たので、窓を開けよう。'))
+        with _Env(CN_FIXED_STILL_ODD_AUX_KANA='0'):
+            self.assertIsNotNone(F.still_odd('暑くなって来たので、窓を開けよう。'))
+
+
+class StillOddWordHead(unittest.TestCase):
+    def test_window_starts_at_word(self):
+        import fixed_still_odd as F
+        F._ORIG[0] = '食べ終わった皿を棚に戻しだ。'      # 直した所（た）は窓から離れている
+        self.addCleanup(F._ORIG.__setitem__, 0, None)
+        self.assertIsNone(F.still_odd('食べ終わった皿を棚に戻した。'))
+        with _Env(CN_FIXED_STILL_ODD_WORD_HEAD='0'):
+            self.assertIsNotNone(F.still_odd('食べ終わった皿を棚に戻した。'))
+        F._ORIG[0] = '食べ終わっ田皿を棚に戻した。'      # 直した所（た）に掛かる窓は今まで通り
+        self.assertIsNotNone(F.still_odd('食べ終わった皿を棚に戻した。'))
+
+
+class FramePersonNi(unittest.TestCase):
+    def test_person_ni(self):
+        import correction_entry as CE
+        from morphology import tokenize
+        t = list(tokenize('友達に貸す'))
+        self.assertTrue(CE._frame_person_ni(t[0], t[1]))
+        t2 = list(tokenize('書類に貸す'))
+        self.assertFalse(CE._frame_person_ni(t2[0], t2[1]))
+        with _Env(CN_FRAME_PERSON_NI='0'):
+            self.assertFalse(CE._frame_person_ni(t[0], t[1]))
+
+
+class ExplainedClearGain(unittest.TestCase):
+    def test_clear_gain(self):
+        import correction_entry as CE
+        import difflib
+        def ops(a, b):
+            return [o for o in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if o[0] != 'equal']
+        self.assertTrue(CE._explained_clear_gain('ありかとう。', 'ありがとう。', ops('ありかとう。', 'ありがとう。')))
+        self.assertFalse(CE._explained_clear_gain('ひかえめに', 'ひかえるに', ops('ひかえめに', 'ひかえるに')))
+        with _Env(CN_EXPLAINED_CLEAR_GAIN='0'):
+            self.assertFalse(CE._explained_clear_gain('ありかとう。', 'ありがとう。', ops('ありかとう。', 'ありがとう。')))
+
+
+class RivalSurface(unittest.TestCase):
+    def test_surface_close(self):
+        import rival_exit_guard as G
+        line, rd = 'あとでしましゅう。', 'あとでしましょう。'
+        self.assertFalse(G._surface_close(line, 'あとでしまじゅう。', 6, 7, 6, 7, rd))
+        with _Env(CN_RIVAL_SURFACE='0'):
+            self.assertTrue(G._surface_close(line, 'あとでしまじゅう。', 6, 7, 6, 7, rd))
+
+
+class StillOddDigits(unittest.TestCase):
+    def test_digits(self):
+        import fixed_still_odd as F
+        self.assertIsNone(F.still_odd('来週の会議は10時からです。'))
+        with _Env(CN_FIXED_STILL_ODD_NUM='0'):
+            self.assertIsNotNone(F.still_odd('来週の会議は10時からです。'))
+
+
+
+class ConjugationMarks(unittest.TestCase):
+    """活用の形が合わない続き（文語の基本形＋て・ウ音便＋ござる以外）と、文節として読めない並び。"""
+    def _mm(self, text):
+        import last_keystroke as LK
+        from morphology import tokenize
+        toks = list(tokenize(text))
+        return [toks[i].surface for i in sorted(LK._conjugation_mismatch(toks))]
+
+    def test_bungo_te_and_gozai(self):
+        self.assertEqual(self._mm('作業なしておく'), ['なし'])
+        self.assertEqual(self._mm('作業なしで進める'), [])
+        self.assertEqual(self._mm('人が多うなる'), ['多う'])
+        self.assertEqual(self._mm('ありがとうございます'), [])
+        with _Env(CN_CONJ_BUNGO_TE='0', CN_CONJ_GOZAI='0'):
+            self.assertEqual(self._mm('作業なしておく'), [])
+            self.assertEqual(self._mm('人が多うなる'), [])
+
+    def test_clause_reads(self):
+        import last_keystroke as LK
+        self.assertFalse(LK._clause_reads('読むながら'))
+        self.assertFalse(LK._clause_reads('寒しと'))
+        self.assertTrue(LK._clause_reads('問題なしと'))
+        self.assertFalse(LK._clause_reads('病院かんの'))
+        self.assertTrue(LK._clause_reads('子供たちの'))
+        self.assertFalse(LK._clause_reads('用意しあす'))
+        self.assertFalse(LK._clause_reads('練習あの'))
+        self.assertTrue(LK._clause_reads('昨日あの'))
+        with _Env(CN_CLAUSE_READS_CONJ='0', CN_CLAUSE_READS_BUNGO='0', CN_CLAUSE_READS_KANA_NOUN='0',
+                  CN_CLAUSE_READS_RENYO_NOUN='0'):
+            self.assertTrue(LK._clause_reads('読むながら'))
+            self.assertTrue(LK._clause_reads('病院かんの'))
+
+    def test_explained_revert_keeps_a_mismatch_fix(self):
+        import correction_entry as CE
+        self.assertTrue(CE._conj_mismatch_near('静かて部屋だ。', 0, 3))
+        self.assertFalse(CE._conj_mismatch_near('静かな部屋だ。', 0, 3))
+        with _Env(CN_EXPLAINED_CONJ_MISMATCH='0'):
+            self.assertFalse(CE._conj_mismatch_near('静かて部屋だ。', 0, 3))
+
+class DropAmbiguityOddAlt(unittest.TestCase):
+    def test_odd_alt(self):
+        import drop_ambiguity as D
+        from morphology import tokenize
+        def head(text):
+            toks = list(tokenize(text))
+            return toks, toks[0]
+        self.assertFalse(D._odd_alt(*head('ひとしの本')))
+        self.assertTrue(D._odd_alt(*head('やすいなので買う')))
+        self.assertTrue(D._odd_alt(*head('すけんが出た')))
+        self.assertFalse(D._odd_alt(*head('やすみの日')))
+        with _Env(CN_DROP_AMBIGUITY_ODD_ALT='0'):
+            self.assertFalse(D._odd_alt(*head('やすいなので買う')))
+
+    def test_frame_prefers_fix(self):
+        import drop_ambiguity as D
+        from morphology import tokenize
+        done, cand = '旅行の写真を撮った。', '旅行の写真を知った。'
+        toks = list(tokenize(cand))
+        head = [t for t in toks if t.start == 6][0]
+        self.assertTrue(D._frame_prefers_fix(done, cand, toks, head))
+        with _Env(CN_DROP_AMBIGUITY_FRAME='0'):
+            self.assertFalse(D._frame_prefers_fix(done, cand, toks, head))
+
+
+class DropAmbiguityNameOnly(unittest.TestCase):
+    def test_name_only_reading(self):
+        # 名前としか読めない別の読み（ひとし: 辞書の語は文語の形容詞 等し・均し だけ）は並ぶ読みにならない。
+        # 普通の語の読みも在る名前（やすみ → 休み）は並ぶ読みのまま
+        import drop_ambiguity as D
+        from morphology import tokenize
+        from tests_analysis_async import initial
+        D._DI[0] = initial().dict_index
+        try:
+            self.assertTrue(D._name_only(list(tokenize('ひとしの夏'))[0]))
+            self.assertFalse(D._name_only(list(tokenize('やすみの日'))[0]))
+            self.assertFalse(D._name_only(list(tokenize('ことしの夏'))[0]))
+            with _Env(CN_DROP_AMBIGUITY_NAME_ONLY='0'):
+                self.assertFalse(D._name_only(list(tokenize('ひとしの夏'))[0]))
+        finally:
+            D._DI[0] = None
+
+
+class ClauseContextAndRest(unittest.TestCase):
+    def test_no_then_te_verb(self):
+        # 主語の の の後ろに て形の動詞は続かない（彼の｜いて県）。名詞を修飾する動詞（猫の｜いる家）は読める
+        import last_keystroke as LK
+        self.assertTrue(LK._no_then_te_verb('彼のいて県にはおおむね賛成だ。', 2))
+        self.assertFalse(LK._no_then_te_verb('猫のいる家に行く。', 2))
+        with _Env(CN_NO_TE_VERB='0'):
+            self.assertFalse(LK._no_then_te_verb('彼のいて県にはおおむね賛成だ。', 2))
+
+    def test_rest_is_heavier(self):
+        # 行の重さが直した所より後ろ（料理本）のせいなら、置いた語を止めない
+        import last_keystroke as LK
+        import morphology
+        line = '駅前の本屋で新しい料理本を買った。'
+        self.assertTrue(LK._rest_is_heavier(line, morphology.path_cost(line), 3))
+        with _Env(CN_PLACED_REST_WEIGHT='0'):
+            self.assertFalse(LK._rest_is_heavier(line, morphology.path_cost(line), 3))
+
+
+class KeyslipFinalCheck(unittest.TestCase):
+    def test_final_check_stops_rewrite(self):
+        # 1キーの打ち違いの直しも共通の最終検査を通る。止まれば書き換えずに紫
+        from unittest import mock
+        import corrector
+        import correction_entry as CE
+        from tests_analysis_async import initial
+        a = initial()
+        line = '切磋名はどこ'
+        out = {'corrected': '説明はどこ', 'odd_spans': []}
+        with mock.patch.object(corrector, '_check_replacement', return_value=(None, 'test_gate')):
+            got = CE._keyslip_final_check(line, {'corrected': line, 'odd_spans': []}, out, a.store, a.dict_index, None)
+        self.assertEqual(got['corrected'], line)
+        self.assertTrue(got['odd_spans'])
+        # 字の数・連体詞の門はキーの単位の戻しには当てない
+        for reason in ('length_delta', 'completed_adnominal_modifier'):
+            with mock.patch.object(corrector, '_check_replacement', return_value=(None, reason)):
+                got = CE._keyslip_final_check(line, {'corrected': line, 'odd_spans': []}, out, a.store, a.dict_index, None)
+            self.assertEqual(got['corrected'], '説明はどこ')
+        with _Env(CN_KEYSLIP_FINAL_CHECK='0'), mock.patch.object(corrector, '_check_replacement', return_value=(None, 'test_gate')):
+            got = CE._keyslip_final_check(line, {'corrected': line, 'odd_spans': []}, out, a.store, a.dict_index, None)
+        self.assertEqual(got['corrected'], '説明はどこ')
+
+
+class HeNeedsVerb(unittest.TestCase):
+    def test_he_without_verb(self):
+        # 格助詞の へ は後ろに動詞の述語が要る（面談へ午後からです は並ぶ形にしない）。へ の・後ろの動詞は読める
+        import odd_respell as O
+        self.assertTrue(O._he_without_verb('来週の面談へ午後からです'))
+        self.assertFalse(O._he_without_verb('来週は東京へ行きます'))
+        self.assertFalse(O._he_without_verb('東京へのお土産です'))
+        self.assertFalse(O._he_without_verb('来週の面談は午後からです'))
+
+
+class FrameCompoundHead(unittest.TestCase):
+    def test_head_of_compound(self):
+        import correction_entry as CE
+        self.assertTrue(CE._frame_at('修学旅行に行く', 0))
+        with _Env(CN_FRAME_COMPOUND_HEAD='0'):
+            self.assertFalse(CE._frame_at('修学旅行に行く', 0))
+
+
+class FrameUnseenKatakana(unittest.TestCase):
+    def test_unseen(self):
+        import correction_entry as CE
+        self.assertTrue(CE._unseen_katakana_noun('ショートカット'))
+        self.assertFalse(CE._unseen_katakana_noun('バス'))
+        self.assertFalse(CE._unseen_katakana_noun('旅行'))
+        with _Env(CN_FRAME_UNSEEN_KATAKANA='0'):
+            self.assertFalse(CE._unseen_katakana_noun('ショートカット'))
+
+
+class ExplainedLongVowel(unittest.TestCase):
+    def test_long_vowel_katakana(self):
+        import correction_entry as CE
+        r = {'corrected': 'ショートカット', 'odd_spans': []}
+        self.assertEqual(CE._explained_kana_revert('しょとかっと', r)['corrected'], 'ショートカット')
+        r2 = {'corrected': '恐いグライダー。', 'odd_spans': []}
+        self.assertEqual(CE._explained_kana_revert('恐いぐらいだ。', r2)['corrected'], '恐いぐらいだ。')
+
+
+
+class FrameKanaVerb(unittest.TestCase):
+    def test_kana_verb_is_not_judged(self):
+        import correction_entry as CE
+        self.assertIsNone(CE._frame_at('服をせんたくしました', 0))
+        self.assertFalse(CE._frame_at('服を壊しました', 0))
+        self.assertFalse(CE._frame_at('私達は昨日化にいなかった。', 5))
+        with _Env(CN_FRAME_KANA_VERB='0'):
+            self.assertFalse(CE._frame_at('服をせんたくしました', 0))
+
+
+class KanjiBackSuffix(unittest.TestCase):
+    def test_suffix_noun_stays_kana(self):
+        import odd_respell as O
+        self.assertEqual(O._kanji_back('雨が降り楚洲だから', '雨が降りそうだから'), '雨が降りそうだから')
+        with _Env(CN_KANJI_BACK_SUFFIX='0'):
+            self.assertEqual(O._kanji_back('雨が降り楚洲だから', '雨が降りそうだから'), '雨が降り総だから')
+
+
+class KeyslipSwapGuard(unittest.TestCase):
+    def test_far_kanji_swap_is_stopped(self):
+        from unittest import mock
+        import keyslip_window
+        import correction_entry as CE
+        line = 'インターネットの糧背化が遅くて'
+        base = {'corrected': line, 'odd_spans': [(8, 11)], 'odd_reasons': [(8, 11, CE._SWAP_GUARD_REASON)]}
+        plain = {'corrected': line, 'odd_spans': [(8, 11)], 'odd_reasons': []}
+        fake = {'corrected': 'インターネットの家電が遅くて', 'odd_spans': [], 'spans': [[8, 10]],
+                'original_spans': [[8, 11]], 'details': [('糧背化', '家電', 'x')]}
+        with mock.patch.object(keyslip_window, 'repair_line', return_value=fake):
+            got = CE._keyslip_window(line, base, None)
+            self.assertEqual(got['corrected'], line)
+            # 止めの紫が無い所（手の位置のずれの直し）は今まで通り
+            self.assertEqual(CE._keyslip_window(line, plain, None)['corrected'], 'インターネットの家電が遅くて')
+            with _Env(CN_KEYSLIP_SWAP_GUARD='0'):
+                self.assertEqual(CE._keyslip_window(line, base, None)['corrected'], 'インターネットの家電が遅くて')
+
+
+class FixKangoSuffix(unittest.TestCase):
+    def test_suffix_noun_is_not_left_kango(self):
+        import correction_entry as CE
+        from tests_analysis_async import initial
+        a = initial()
+        line = '雨が降り楚洲だから'
+        r = {'corrected': '雨が降りそうだから', 'odd_spans': []}
+        self.assertEqual(CE._fix_kango_left_kana(line, r, a.store, a.dict_index)['corrected'], '雨が降りそうだから')
+
+
+class FrameGuardEveryday(unittest.TestCase):
+    def test_everyday_noun_fix_is_kept(self):
+        import correction_entry as CE
+        line = '古い書衣類を捨てる'
+        r = {'corrected': '古い書類を捨てる', 'odd_spans': [], 'spans': [[2, 4]], 'original_spans': [[2, 5]]}
+        self.assertEqual(CE._frame_guard(line, r)['corrected'], '古い書類を捨てる')
+        with _Env(CN_FRAME_GUARD_EVERYDAY='0'):
+            self.assertEqual(CE._frame_guard(line, r)['corrected'], line)
+        # 名詞の終わりが替わる直し（客間→観客）は別の語への替えなので、今まで通り組を見る
+        line2 = '長い間客間に座っていた'
+        r2 = {'corrected': '長い観客に座っていた', 'odd_spans': [], 'spans': [[2, 4]], 'original_spans': [[2, 5]]}
+        self.assertNotEqual(CE._frame_guard(line2, r2)['corrected'], '長い観客に座っていた')
+
+
+class ParticleSplitPos(unittest.TestCase):
+    def test_copula_is_not_a_particle_split(self):
+        import correction_entry as CE
+        line = '面談は午後から゛手す'
+        self.assertFalse(CE._particle_split_respell(line, {'corrected': line}, {'corrected': '面談は午後からです'}))
+        self.assertTrue(CE._particle_split_respell('久しぶりに実科', {'corrected': '久しぶりに実科'},
+                                                   {'corrected': '久しぶりには結果'}))
+        line3 = '眠くなっｔらの出部屋に戻った'
+        self.assertFalse(CE._particle_split_respell(line3, {'corrected': line3}, {'corrected': '眠くなったので部屋に戻った'}))
+        with _Env(CN_RESPELL_PARTICLE_INSIDE='0'):
+            self.assertTrue(CE._particle_split_respell(line3, {'corrected': line3}, {'corrected': '眠くなったので部屋に戻った'}))
+        with _Env(CN_RESPELL_PARTICLE_POS='0'):
+            self.assertTrue(CE._particle_split_respell(line, {'corrected': line}, {'corrected': '面談は午後からです'}))
+
+
+class KeepKanjiKana(unittest.TestCase):
+    def test_kana_of_typed_kanji_is_restored(self):
+        import correction_entry as CE
+        line = '引き出しの中の古いしょるｋを捨てる'
+        out = {'corrected': '引き出しのなかのふるい書類を捨てる', 'odd_spans': []}
+        got = CE._keep_kanji_kana(line, {'corrected': line}, out)
+        self.assertEqual(got['corrected'], '引き出しの中の古い書類を捨てる')
+        # 語の途中に掛かるかな（でかけ の かけ）は戻さない
+        line2 = '散歩手に゛駆けよう'
+        out2 = {'corrected': '散歩にでかけよう', 'odd_spans': []}
+        self.assertEqual(CE._keep_kanji_kana(line2, {'corrected': line2}, out2)['corrected'], '散歩にでかけよう')
+        # 助動詞のかな（ました）は元の名詞（真下）に戻さない
+        line3 = '会議は中止になら真下'
+        out3 = {'corrected': '会議は中止になりました', 'odd_spans': []}
+        self.assertEqual(CE._keep_kanji_kana(line3, {'corrected': line3}, out3)['corrected'], '会議は中止になりました')
+        with _Env(CN_RESPELL_KEEP_KANJI_KANA='0'):
+            self.assertEqual(CE._keep_kanji_kana(line, {'corrected': line}, out)['corrected'], out['corrected'])
+
+
+class OneKanaKanjiSlip(unittest.TestCase):
+    def test_one_kana_reading_slip(self):
+        import correction_entry as CE, kanji_guess
+        old = kanji_guess._IME_READINGS_PROVIDER
+        try:
+            kanji_guess._IME_READINGS_PROVIDER = lambda s: {'三': ['み'], '何': ['なに']}.get(s, [])
+            self.assertTrue(CE._one_kana_kanji_slip('三', 'に'))
+            self.assertFalse(CE._one_kana_kanji_slip('何', 'に'))
+            self.assertFalse(CE._one_kana_kanji_slip('三', 'み'))
+            line = '駅三いきます'
+            self.assertFalse(CE._drops_common_kanji(line, {'corrected': line}, {'corrected': '駅にいきます'}))
+            line2 = 'お昼何食べる'
+            self.assertTrue(CE._drops_common_kanji(line2, {'corrected': line2}, {'corrected': 'お昼に食べる'}))
+            with _Env(CN_RESPELL_KEEP_COMMON_ONE='0'):
+                self.assertFalse(CE._one_kana_kanji_slip('三', 'に'))
+            kanji_guess._IME_READINGS_PROVIDER = None
+            self.assertFalse(CE._one_kana_kanji_slip('三', 'に'))
+        finally:
+            kanji_guess._IME_READINGS_PROVIDER = old
+
+
+class KeyslipSwapNear(unittest.TestCase):
+    def test_one_key_from_typed_reading_passes_the_stop(self):
+        import correction_entry as CE, kanji_guess
+        old = kanji_guess._IME_READINGS_PROVIDER
+        try:
+            kanji_guess._IME_READINGS_PROVIDER = lambda s: {'切磋名は': ['せつさめいは'], '糧背化': ['かてせか']}.get(s, [])
+            self.assertTrue(CE._keyslip_near_typed('切磋名はどこ', '切磋名はどこ', '説明はどこ', (0, 3)))
+            self.assertFalse(CE._keyslip_near_typed('糧背化が遅い', '糧背化が遅い', '家電が遅い', (0, 3)))
+            with _Env(CN_KEYSLIP_SWAP_NEAR='0'):
+                self.assertFalse(CE._keyslip_near_typed('切磋名はどこ', '切磋名はどこ', '説明はどこ', (0, 3)))
+        finally:
+            kanji_guess._IME_READINGS_PROVIDER = old
+
+
+class FarTypedRomaji(unittest.TestCase):
+    def test_one_letter_in_romaji(self):
+        import correction_entry as CE
+        self.assertTrue(CE._romaji_one_key(['いいので'], ['いいんぼで'], 'いいんぼで'))
+        self.assertFalse(CE._romaji_one_key(['まいつき'], ['のいつき'], 'のいつき'))
+        self.assertTrue(CE._romaji_one_key(['にもつ'], ['んみおつ'], 'んみおつ'))
+        # ヘボンの綴りで1打（chikoku → chikoju）
+        self.assertTrue(CE._romaji_one_key(['ちこく'], ['ちこじゅ'], 'ちこじゅ'))
+        with _Env(CN_FAR_TYPED_ROMAJI_HEPBURN='0'):
+            self.assertFalse(CE._romaji_one_key(['ちこく'], ['ちこじゅ'], 'ちこじゅ'))
+        with _Env(CN_FAR_TYPED_ROMAJI_SWAP='0'):
+            self.assertFalse(CE._romaji_one_key(['にもつ'], ['んみおつ'], 'んみおつ'))
+
+
+class FixLoneKanjiAdverb(unittest.TestCase):
+    def test_adverb_head_is_not_a_lone_kanji(self):
+        import correction_entry as CE
+        line = '急用のため、打果て改めて伺います'
+        r = {'corrected': '急用のため、明日改めて伺います', 'changed': True}
+        got = CE._fix_lone_kanji_join(line, r, None, None)
+        self.assertEqual(got['corrected'], '急用のため、明日改めて伺います')
+
+
+class KanjiToParticleTyped(unittest.TestCase):
+    def test_particle_typed_inside_kanji_run(self):
+        import still_odd_back as SB, kanji_guess
+        old = kanji_guess._IME_READINGS_PROVIDER
+        try:
+            kanji_guess._IME_READINGS_PROVIDER = lambda s: {'農野牛': ['のやうし']}.get(s, [])
+            line = '京都農野牛が来る'
+            r = {'corrected': '京都の友人が来る', 'details': [['農野牛', 'の友人', '紫の所の打ち違い']]}
+            self.assertIsNone(SB.kanji_to_particle_back(line, r))
+            with _Env(CN_KANJI_TO_PARTICLE_TYPED='0'):
+                self.assertEqual(SB.kanji_to_particle_back(line, r)['corrected'], line)
+        finally:
+            kanji_guess._IME_READINGS_PROVIDER = old
+
+
+class HomophoneCompound(unittest.TestCase):
+    def test_one_kanji_inside_compound_is_not_compared(self):
+        import ime_reconvert as R
+        b, a = 'せすくゅえはょの束が届いた', '請求書の束が届いた'
+        self.assertFalse(R._homophone_tie(b, a))
+        with _Env(CN_RECONVERT_HOMO_COMPOUND='0'):
+            self.assertTrue(R._homophone_tie(b, a))
+
+
+class ParticleOneKey(unittest.TestCase):
+    def test_particle_swap_with_small_gain(self):
+        import odd_respell as O
+        from unittest import mock
+        done = '眠かったまで、早く寝た。'
+        good = '眠かったので、早く寝た。'
+        pre = [(10000, good, 'ので'), (20000, '眠かったもで、早く寝た。', 'もで')]
+        with mock.patch.object(O, '_judge', return_value={good: (10000, True)}):
+            self.assertEqual(O._particle_one_key(done, 4, 6, pre, 12000, None), good)
+            # 二番と並ぶなら採らない
+            pre2 = [(10000, good, 'ので'), (11000, '眠かったもで、早く寝た。', 'もで')]
+            self.assertIsNone(O._particle_one_key(done, 4, 6, pre2, 12000, None))
+            with _Env(CN_RESPELL_PARTICLE_ONE='0'):
+                self.assertIsNone(O._particle_one_key(done, 4, 6, pre, 12000, None))
+
+
+class StrayKeyTail(unittest.TestCase):
+    def test_honorific_i_form_needs_masu(self):
+        import odd_respell as O
+        self.assertTrue(O._ra_special_bad('ここに書いて下さつ', 'ここに書いて下さいた'))
+        self.assertFalse(O._ra_special_bad('ここに書いて下さつ', 'ここに書いて下さい'))
+        self.assertFalse(O._ra_special_bad('ここに書いて下さつ', 'ここに書いて下さいました'))
+        with _Env(CN_BAD_JOIN_RA_SPECIAL='0'):
+            self.assertFalse(O._ra_special_bad('ここに書いて下さつ', 'ここに書いて下さいた'))
+
+    def test_verb_after_run(self):
+        import odd_respell as O
+        f = '駅前に店数で来ました'
+        self.assertEqual(O._verb_after_run(f, 6), len(f))
+        self.assertIsNone(O._verb_after_run(f, 5))
+
+    def test_okurigana_tail_is_kept(self):
+        import correction_entry as ce
+        fixed = 'ここに書いて下さい'
+        self.assertTrue(ce._kana_word_tail(fixed, 8, 9))
+        with _Env(CN_RESPELL_KEEP_COMMON_OKURI='0'):
+            self.assertFalse(ce._kana_word_tail(fixed, 8, 9))
+
+
+class KanaGreeting(unittest.TestCase):
+    class _Store:
+        def lookup(self, frag):
+            return []
+
+    def test_interjection_and_gozai_are_explained(self):
+        import corrector as C
+        run = 'おはようございました'
+        self.assertEqual(C.explain_cores(run, self._Store()), [])
+        with _Env(CN_KANA_INTERJECTION_WORD='0'):
+            self.assertNotEqual(C.explain_cores(run, self._Store()), [])
+
+    def test_toiedomo_is_explained(self):
+        import corrector as C
+        self.assertEqual(C.explain_cores('がないといえども', self._Store()), [])
+
+    def test_docchi_is_explained(self):
+        import corrector as C
+        self.assertEqual(C.explain_cores('そっちかにして', self._Store()), [])
+
+
+class AuxReread(unittest.TestCase):
+    def test_ta_then_one_kanji_verb(self):
+        import last_keystroke as LK
+        toks = list(tokenize('雨が降った煮で外へ出なかった'))
+        self.assertTrue(LK._conjugation_mismatch(toks))
+        with _Env(CN_CONJ_TA_VERB='0'):
+            self.assertFalse(LK._conjugation_mismatch(toks))
+
+
+class PosSeqPluralAndMo(unittest.TestCase):
+    def test_plural_suffix_after_verb(self):
+        import pos_seq_odd as P
+        line = '窓を開けてから荷物を入れら'
+        self.assertTrue(any(line[a:b] == '入れら' for a, b, _ in P.spots(line)))
+        with _Env(CN_POS_SEQ_VERB_PLURAL='0'):
+            self.assertFalse(any(line[a:b] == '入れら' for a, b, _ in P.spots(line)))
+        self.assertEqual(P.spots('子供らが公園で遊んだ'), [])
+
+    def test_case_particle_after_mo(self):
+        import pos_seq_odd as P
+        line = '鞄が重いんもで休みたい'
+        self.assertTrue(any(line[a:b] == 'んもで' for a, b, _ in P.spots(line)))
+        with _Env(CN_POS_SEQ_MO_CASE='0'):
+            self.assertFalse(any('もで' in line[a:b] for a, b, _ in P.spots(line)))
+        self.assertEqual(P.spots('だれもが知っている'), [])
+
+
+class ExplainedFunctionQuiet(unittest.TestCase):
+    def test_function_words_after_predicate(self):
+        import correction_entry as ce
+        line = '今日は少し寒いぐらいだ'
+        a = line.index('ぐらいだ')
+        self.assertTrue(ce._function_run_to_katakana(line, a, a + 4, 'グライダー'))
+        self.assertFalse(ce._function_run_to_katakana(line, a, a + 4, 'くらいだ'))
+        with _Env(CN_EXPLAINED_FUNCTION_QUIET='0'):
+            self.assertFalse(ce._function_run_to_katakana(line, a, a + 4, 'グライダー'))
+
+
+class NanteOk(unittest.TestCase):
+    def test_nante_is_not_impossible(self):
+        import pos_grammar as G
+        line = '何て大きな橋だろう'
+        self.assertEqual(G._impossible_connection_spans(line), ())
+        with _Env(CN_NANTE_OK='0'):
+            self.assertNotEqual(G._impossible_connection_spans(line), ())
+
+    def test_kiri_is_a_particle(self):
+        import pos_grammar as G
+        self.assertTrue(G.explain_kana_run('とひとりきりで', after_kanji=True, before_kanji=True, kanji_stem='弟'))
+
+
+class FillerMissplit(unittest.TestCase):
+    def test_kanji_okurigana_split_as_filler(self):
+        import broken_shape as B
+        toks = list(tokenize('彼の考えとまったく違う'))
+        i = next(k for k, t in enumerate(toks) if t.pos == 'フィラー')
+        self.assertTrue(B._filler_missplit(toks[i - 1], toks[i]))
+        with _Env(CN_BROKEN_FILLER_MISSPLIT='0'):
+            self.assertFalse(B._filler_missplit(toks[i - 1], toks[i]))
+
+class HeadDropExplained(unittest.TestCase):
+    def test_noun_verb_without_wo_is_not_head_drop(self):
+        import broken_shape as B
+        line = 'ここで本気出せば勝てる。'
+        self.assertEqual([x for x in B.spans(line) if x[2] == '語の前に1字が混じっています'], [])
+        with _Env(CN_HEAD_DROP_EXPLAINED='0'):
+            self.assertTrue([x for x in B.spans(line) if x[2] == '語の前に1字が混じっています'])
+
+    def test_real_head_drop_stays(self):
+        import broken_shape as B
+        self.assertTrue([x for x in B.spans('明日は仕事に手取り掛かる。') if x[2] == '語の前に1字が混じっています'])
+
+    def test_one_kanji_noun_with_position_tail(self):
+        import broken_shape as B
+        for line in ('雪で区全体が白くなった。', '嵐は市西部を通った。'):
+            self.assertEqual([x for x in B.spans(line) if x[2] == '語の前に1字が混じっています'], [], line)
+            with _Env(CN_BROKEN_POSITION_TAIL='0'):
+                self.assertTrue([x for x in B.spans(line) if x[2] == '語の前に1字が混じっています'], line)
+
+class RareWithoutHomophone(unittest.TestCase):
+    def test_rare_word_alone_in_its_reading(self):
+        import last_keystroke as L
+        from tests_analysis_async import initial
+        di = initial().dict_index
+        line = '浜で陸生動物を探した。'
+        sp = (line.index('陸生'), line.index('陸生') + 2)
+        self.assertTrue(L._rare_without_homophone(line, sp, di))
+        with _Env(CN_RARE_NO_HOMOPHONE='0'):
+            self.assertFalse(L._rare_without_homophone(line, sp, di))
+
+    def test_rare_word_with_common_homophone_stays(self):
+        import last_keystroke as L
+        from tests_analysis_async import initial
+        di = initial().dict_index
+        line = '箱に懐炉を入れた。'
+        sp = (line.index('懐炉'), line.index('懐炉') + 2)
+        self.assertFalse(L._rare_without_homophone(line, sp, di))
+
+class ConjNNo(unittest.TestCase):
+    def test_n_before_datte_is_no(self):
+        import last_keystroke as L
+        toks = list(tokenize('姉も毎朝テニスをするんだって。'))
+        k = next(i for i, t in enumerate(toks) if t.surface == 'ん')
+        if toks[k].pos != '助動詞':
+            self.skipTest('解析が ん を名詞と言う')
+        self.assertNotIn(k - 1, L._conjugation_mismatch(toks))
+        with _Env(CN_CONJ_N_NO='0'):
+            self.assertIn(k - 1, L._conjugation_mismatch(toks))
+
+class OkuriNounFace(unittest.TestCase):
+    def test_okurigana_dropped_noun_before_noun(self):
+        import last_keystroke as L
+        toks = list(tokenize('その目覚し時計が鳴った。'))
+        k = next(i for i, t in enumerate(toks) if t.surface == '目覚し')
+        if toks[k].pos != '形容詞':
+            self.skipTest('解析が名詞と言う')
+        self.assertNotIn(k, L._conjugation_mismatch(toks))
+        with _Env(CN_CONJ_OKURI_NOUN='0'):
+            self.assertIn(k, L._conjugation_mismatch(toks))
+
+    def test_adjective_stem_is_not_noun_face(self):
+        import last_keystroke as L
+        toks = list(tokenize('楽し時間'))
+        self.assertFalse(L._okuri_noun_face(toks[0]))
+
+class NounSuruCommonNoun(unittest.TestCase):
+    def test_common_role_noun_with_suru(self):
+        import correction_entry as CE
+        line = '姉は前に先生してたよ。'
+        r = CE._noun_suru(line, {'corrected': line, 'odd_spans': []})
+        self.assertEqual(list(r.get('odd_spans') or ()), [])
+        with _Env(CN_NOUN_SURU_COMMON_NOUN='0'):
+            r = CE._noun_suru(line, {'corrected': line, 'odd_spans': []})
+            self.assertTrue(r.get('odd_spans'))
+
+class PurpleHomophoneRestricted(unittest.TestCase):
+    def test_restricted_word_is_kept(self):
+        import purple_homophone as P
+        toks = list(tokenize('港で船首を眺めた。'))
+        tok = next(t for t in toks if t.surface == '船首')
+        self.assertTrue(P._restricted_word(tok))
+        with _Env(CN_PURPLE_HOMOPHONE_RESTRICTED_KEEP='0'):
+            self.assertFalse(P._restricted_word(tok))
+
+    def test_everyday_word_is_not_restricted(self):
+        import purple_homophone as P
+        tok = next(t for t in tokenize('作業が完了した。') if t.surface == '完了')
+        self.assertFalse(P._restricted_word(tok))
+
+class GachiSuffix(unittest.TestCase):
+    def test_renyou_gachi(self):
+        import pos_grammar as P
+        self.assertTrue(P.explain_kana_run('しがちだ', after_kanji=True, kanji_stem='油断', before_kanji=False))
+        self.assertTrue(P.explain_kana_run('れがちな', after_kanji=True, kanji_stem='忘', before_kanji=False))
+
+class FormalNounKanji(unittest.TestCase):
+    def test_verb_before_kanji_formal_noun(self):
+        import oddness as O
+        import corrector as C
+        tk = C.make_tokenizer(None)
+        self.assertEqual(O.is_odd_run('撮る分', tk), [])
+        with _Env(CN_KZ_FORMAL_NOUN_KANJI='0'):
+            self.assertTrue(O.is_odd_run('撮る分', tk))
+
+class StillOddBackKana(unittest.TestCase):
+    def test_kana_swap_with_purple_on_it_is_undone(self):
+        import fixed_still_odd as F
+        line = 'ばかくさい話だ。'
+        got = F._still_odd_back(line, {'corrected': 'ばなくさい話だ。', 'odd_spans': [(1, 2)]})
+        self.assertEqual(got['corrected'], line)
+        with _Env(CN_FSO_STILL_ODD_BACK_KANA='0'):
+            self.assertIsNone(F._still_odd_back(line, {'corrected': 'ばなくさい話だ。', 'odd_spans': [(1, 2)]}))
+
+    def test_kana_swap_without_purple_stays(self):
+        import fixed_still_odd as F
+        self.assertIsNone(F._still_odd_back('ばかくさい話だ。', {'corrected': 'ばなくさい話だ。', 'odd_spans': []}))
+
+    def test_kana_to_katakana_or_kanji_stays(self):
+        import fixed_still_odd as F
+        self.assertIsNone(F._still_odd_back('- らっぱ', {'corrected': '- ラッパ', 'odd_spans': [(2, 5)]}))
+        self.assertIsNone(F._still_odd_back('- みてない', {'corrected': '- 見てない', 'odd_spans': [(2, 3)]}))
+
+class KanjiDoubtWindowCore(unittest.TestCase):
+    def test_window_with_dictionary_core(self):
+        import kanji_doubt as K
+        line = '兄は牡蠣が好きだ。'
+        self.assertTrue(K._window_core_word(line, 1, 4))
+        self.assertFalse(K._window_core_word(line, 2, 4))
+        with _Env(CN_KD_WINDOW_CORE='0'):
+            self.assertFalse(K._window_core_word(line, 1, 4))
+
+class NoParticleNominalSuffix(unittest.TestCase):
+    def test_adjective_with_sa_is_noun(self):
+        import no_particle_slip as N
+        self.assertEqual(N.propose('ほどの大きさの石'), [])
+        with _Env(CN_NPS_NOMINAL_SUFFIX='0'):
+            self.assertTrue(N.propose('ほどの大きさの石'))
+
+class CaseYori(unittest.TestCase):
+    def test_case_particle_then_yori(self):
+        import oddness as O
+        import corrector as C
+        tk = C.make_tokenizer(None)
+        self.assertEqual(O.is_odd_run('バスでよりも', tk), [])
+        with _Env(CN_CASE_YORI='0'):
+            self.assertTrue(O.is_odd_run('バスでよりも', tk))
+
+class KataNameSuffix(unittest.TestCase):
+    def test_unknown_katakana_name_with_suffix(self):
+        import oddness as O
+        import corrector as C
+        tk = C.make_tokenizer(None)
+        for w in ('ザルバナ語', 'ポテリン氏'):
+            self.assertEqual(O.is_odd_run(w, tk), [], w)
+            with _Env(CN_KATA_NAME_SUFFIX='0'):
+                self.assertTrue(O.is_odd_run(w, tk), w)
+
+class LoneKanjiKanaQuiet(unittest.TestCase):
+    def test_kana_to_same_reading_kanji_undone_without_purple(self):
+        import correction_entry as CE
+        from tests_analysis_async import initial
+        a = initial()
+        line = 'もう、ごはん食べた？'
+        r = {'corrected': 'もう、御飯食べた？', 'odd_spans': []}
+        got = CE._fix_lone_kanji_join(line, r, a.store, a.dict_index)
+        if got.get('corrected') != line:
+            self.skipTest('つないだ形が辞書の語として通る')
+        self.assertEqual(list(got.get('odd_spans') or ()), [])
+        with _Env(CN_FIX_LONE_KANJI_KANA_QUIET='0'):
+            self.assertTrue(CE._fix_lone_kanji_join(line, r, a.store, a.dict_index).get('odd_spans'))
+
+class DegreeTimeSense(unittest.TestCase):
+    def test_time_adverb_on_noun(self):
+        import degree_adverb as D
+        from tests_analysis_async import initial
+        a = initial()
+        self.assertEqual(D.propose('昔からずっと仲間です。', a.dict_index), [])
+        with _Env(CN_DEGREE_TIME_SENSE='0'):
+            self.assertTrue(D.propose('昔からずっと仲間です。', a.dict_index))
+
+class DanglingSelfAdverbAndKanjiTsu(unittest.TestCase):
+    def test_adverb_and_emphatic_tsu(self):
+        import dangling_verb as D
+        self.assertEqual(D.dangling('手紙をもらってやっと笑った。'), [])
+        self.assertEqual(D.dangling('虫が大っ嫌いだ。'), [])
+        with _Env(CN_DANGLING_SELF_ADV='0'):
+            self.assertTrue(D.dangling('手紙をもらってやっと笑った。'))
+        with _Env(CN_DANGLING_KANJI_TSU='0'):
+            self.assertTrue(D.dangling('虫が大っ嫌いだ。'))
+        self.assertTrue(D.dangling('本を読ん。'))
+
+class TimePronoun(unittest.TestCase):
+    def _fill(self, line, a, b):
+        import odd_reason_fill as F
+        why = '異様だと見たが、直し先を決められなかった'
+        return F.fill(line, {'corrected': line, 'odd_spans': [[a, b]], 'odd_reasons': [(a, b, why)]})
+
+    def test_time_noun_or_no_then_pronoun(self):
+        self.assertEqual(self._fill('昨日私の机に手紙があった。', 0, 3)['odd_spans'], [])
+        self.assertEqual(self._fill('こんなの誰でもできる。', 3, 5)['odd_spans'], [])
+        import odd_reason_fill as F
+        from morphology import tokenize
+        self.assertTrue(F._time_pronoun(list(tokenize('昨日私の机')), 0, 3))
+        self.assertFalse(F._time_pronoun(list(tokenize('机私の')), 0, 2))
+
+class RareNumeral(unittest.TestCase):
+    def test_numeral_counter_not_rare_join(self):
+        import last_keystroke as L
+        import morphology as M
+        self.assertEqual(L._rare_kanji_join(list(M.tokenize('パンを三斤焼いた'))), [])
+        with _Env(CN_RARE_NUMERAL='0'):
+            self.assertTrue(L._rare_kanji_join(list(M.tokenize('パンを三斤焼いた'))))
+
+class KanaMixedNounGaru(unittest.TestCase):
+    def _fill(self, line, a, b, why):
+        import odd_reason_fill as F
+        return F.fill(line, {'corrected': line, 'odd_spans': [[a, b]], 'odd_reasons': [(a, b, why)]})
+
+    def test_kana_noun_mixed_noun_and_garu(self):
+        import odd_reason_fill as F
+        self.assertTrue(F._kana_noun_explained('先生はえこひいきをする。', 3, 8))
+        self.assertTrue(F._adj_garu('弟はくすぐったがる。', 2, 7))
+        self.assertFalse(F._adj_garu('弟はくすぐったので。', 2, 7))
+        from morphology import tokenize
+        line = '兄はほら吹きで困る。'
+        self.assertTrue(F._mixed_noun(line, list(tokenize(line)), 2, 7))
+        line2 = '兄はほら吹で困る。'
+        self.assertFalse(F._mixed_noun(line2, list(tokenize(line2)), 2, 6))
+
+class Yagaru(unittest.TestCase):
+    def test_renyou_yagaru_region(self):
+        import odd_reason_fill as F
+        from morphology import tokenize
+        line = 'のぞきやがって。'
+        got = F._yagaru_regions(line, list(tokenize(line)))
+        self.assertTrue(got)
+        line = '本やがって。'
+        self.assertEqual(F._yagaru_regions(line, list(tokenize(line))), [])
+
+class StretchDrop(unittest.TestCase):
+    def test_emphatic_long_mark_inside_word(self):
+        import odd_reason_fill as F
+        self.assertTrue(F._stretch_drop('たーかい山だ', 1, 4))
+        self.assertFalse(F._stretch_drop('かーば', 1, 3))
+
+class NchiAndUnsureInside(unittest.TestCase):
+    def test_nchi_and_unsure_inside_dropped(self):
+        import odd_reason_fill as F
+        line = 'ケンんちで遊ぶ。'
+        r = {'corrected': line, 'odd_spans': [[2, 5]], 'unsure_spans': [[3, 4]],
+             'odd_reasons': [(2, 5, '品詞として識別できない（かなの並びに説明が付かない）')]}
+        got = F.fill(line, r)
+        self.assertEqual(got['odd_spans'], [])
+        self.assertEqual(got['unsure_spans'], [])
+        with _Env(CN_ODD_REASON_DROP_UNSURE_INSIDE='0'):
+            self.assertTrue(F.fill(line, r)['unsure_spans'])
+
+class ParticleThenVerb(unittest.TestCase):
+    def test_particle_then_kana_verb(self):
+        import odd_reason_fill as F
+        self.assertTrue(F._particle_then_verb('お茶だけですます。', 4, 8))
+        self.assertFalse(F._particle_then_verb('お茶だけですかね。', 4, 8))
+
+class FrameGuardHomophoneQuiet(unittest.TestCase):
+    def test_same_reading_verb_swap(self):
+        import correction_entry as CE
+        self.assertTrue(CE._same_reading_verb_swap('店で野菜を売っている', '店で野菜を打っている', ('replace', 5, 6, 5, 6)))
+        self.assertFalse(CE._same_reading_verb_swap('店で野菜を売っている', '店で野菜を買っている', ('replace', 5, 6, 5, 6)))
+
+class VocativePronoun(unittest.TestCase):
+    def test_noun_yo_then_pronoun(self):
+        import odd_reason_fill as F
+        from morphology import tokenize
+        line = '友よ私を信じて。'
+        self.assertTrue(F._vocative_pronoun(list(tokenize(line)), 0, 3))
+        line = '友が私を信じて。'
+        self.assertFalse(F._vocative_pronoun(list(tokenize(line)), 0, 3))
+
+class AdjVerbKata(unittest.TestCase):
+    def test_adjective_then_renyou_kata(self):
+        import odd_reason_fill as F
+        from morphology import tokenize
+        line = 'ひどい食べ方をする。'
+        self.assertTrue(F._attr_verb_kata(list(tokenize(line)), 0, 5))
+        with _Env(CN_ODD_REASON_ADJ_VERB_KATA='0'):
+            self.assertFalse(F._attr_verb_kata(list(tokenize(line)), 0, 5))
+
+class KeyslipKanaTyped(unittest.TestCase):
+    def test_window_converted_from_typed_kana(self):
+        import keyslip_window as K
+        self.assertTrue(K._typed_as_kana('あしたは雨', '明日葉雨', 0, 4))
+        self.assertFalse(K._typed_as_kana('明日葉雨', '明日葉雨', 0, 4))
+        with _Env(CN_KEYSLIP_KANA_TYPED='0'):
+            self.assertFalse(K._typed_as_kana('あしたは雨', '明日葉雨', 0, 4))
+
+class SmallVowelSlipMemo(unittest.TestCase):
+    def test_memo_stack_balanced(self):
+        import correction_entry as CE
+        self.assertEqual(CE._SMALL_SLIP_MEMO, [])
+
+class MizenBeforeVerb(unittest.TestCase):
+    def test_mizen_then_independent_verb(self):
+        import pos_grammar as P
+        self.assertTrue(P._mizen_before_verb_spans('明日から仕事に取り掛かする。'))
+        self.assertFalse(P._mizen_before_verb_spans('彼に本を読ませる。'))
+        self.assertFalse(P._mizen_before_verb_spans('明日は早く起きなければならない。'))
+        with _Env(CN_GRAMMAR_MIZEN_VERB='0'):
+            self.assertFalse(P._mizen_before_verb_spans('明日から仕事に取り掛かする。'))
+
+class LoneAfterAdj(unittest.TestCase):
+    def test_adjective_then_lone_kanji_not_core(self):
+        import keyslip_window as K
+        from morphology import tokenize
+        toks = list(tokenize('長い間客間に通された。'))
+        self.assertTrue(K._lone_after_adj(toks, 1, 1))
+        with _Env(CN_KEYSLIP_LONE_AFTER_ADJ='0'):
+            self.assertFalse(K._lone_after_adj(toks, 1, 1))
+
+class KeepNoAndTeEnd(unittest.TestCase):
+    def test_no_before_nominal_renyou(self):
+        import last_keystroke as L
+        self.assertTrue(L._drops_no_before_nominal('いつものぼやきが始まった。', 'いつもぼやきが始まった。'))
+        self.assertFalse(L._drops_no_before_nominal('本のを読む。', '本を読む。'))
+
+    def test_te_request_end(self):
+        import last_keystroke as L
+        self.assertTrue(L._te_request_end('ちょっと見て。', 'ちょっと見た。'))
+        self.assertFalse(L._te_request_end('見てから行く。', '見たから行く。'))
+        with _Env(CN_KEEP_TE_REQUEST_END='0'):
+            self.assertFalse(L._te_request_end('ちょっと見て。', 'ちょっと見た。'))
+
+class SpellingWagoNoun(unittest.TestCase):
+    def test_wago_noun_kept_kana(self):
+        import kana_spelling as K
+        line = '海岸ですばらしいひとときを過ごした。'
+        done = '海岸ですばらしい一時を過ごした。'
+        self.assertTrue(K._wago_noun_spelling(line, 8, 12, done, 8, 10))
+        line2, done2 = 'えんぴつで書く。', '鉛筆で書く。'
+        self.assertFalse(K._wago_noun_spelling(line2, 0, 4, done2, 0, 2))
+        with _Env(CN_SPELLING_WAGO_NOUN='0'):
+            self.assertFalse(K._wago_noun_spelling(line, 8, 12, done, 8, 10))
+
+class KanaWordBeforePredicate(unittest.TestCase):
+    def test_kana_adverb_then_adjective(self):
+        import odd_reason_fill as F
+        self.assertTrue(F._kana_word_before_predicate('彼は運転がめちゃうまいんだ。', 5, 6))
+        self.assertFalse(F._kana_word_before_predicate('彼は料理がめちゃの家。', 5, 6))
+
+class CompoundKunGuard(unittest.TestCase):
+    def test_compound_tail_kun_reread_refused(self):
+        import odd_respell as O
+        line = '牛は人工乳で育つ。'
+        before = {'corrected': line}
+        after = {'corrected': '牛は人工達で育つ。'}
+        self.assertIs(O._compound_kun_guard(before, after, line), before)
+        with _Env(CN_RESPELL_COMPOUND_KUN='0'):
+            self.assertIs(O._compound_kun_guard(before, after, line), after)
+
+    def test_lone_kanji_not_guarded(self):
+        import odd_respell as O
+        line = '乳を飲む。'
+        before = {'corrected': line}
+        after = {'corrected': '達を飲む。'}
+        self.assertIs(O._compound_kun_guard(before, after, line), after)
+
+
+class WeekdayListKeep(unittest.TestCase):
+    def test_runs(self):
+        import literal_guard as G
+        self.assertEqual(G.weekday_runs('月水金に通う。'), [(0, 3)])
+        self.assertEqual(G.weekday_runs('火・木は休む。'), [(0, 3)])
+        self.assertEqual(G.weekday_runs('12月火曜に通う。'), [])
+        self.assertEqual(G.weekday_runs('金曜に通う。'), [])
+        with _Env(CN_WEEKDAY_LIST_KEEP='0'):
+            self.assertEqual(G.weekday_runs('月水金に通う。'), [])
+
+    def test_guard_reverts_rewrite(self):
+        import literal_guard as G
+        line = '火木金に通う。'
+        out = G.guard(line, {'corrected': '金庫に通う。', 'changed': True, 'odd_spans': [[0, 2]]})
+        self.assertEqual(out['corrected'], line)
+        self.assertEqual(out['odd_spans'], [])
+
+
+class CleanPurple758(unittest.TestCase):
+    def test_orig_unexplained_person_tail(self):
+        import correction_entry as ce
+        self.assertEqual(ce._orig_unexplained('僕らのとは違う。', [(4, 5)]), [])
+        self.assertTrue(ce._unexplained_kana_runs('僕らのとは違う。', [(4, 5)]))
+
+    def test_spelling_only_mixed(self):
+        import fixed_still_odd as F
+        self.assertTrue(F._spelling_only_mixed('ぼくは本を読む。', '僕は本を読む。'))
+        self.assertFalse(F._spelling_only_mixed('本をよみ。', '本を読む。'))
+        self.assertFalse(F._spelling_only_mixed('ぼくはよむ。', '僕は読む。'))
+        with _Env(CN_FSO_SPELLING_ONLY='0'):
+            self.assertFalse(F._spelling_only_mixed('ぼくは本を読む。', '僕は本を読む。'))
+
+    def test_nchi_tail(self):
+        import odd_reason_fill as O
+        from morphology import tokenize
+        line = 'あの家が僕んちだよ。'
+        self.assertEqual(O._nchi_spans(line, list(tokenize(line))), [(5, 9)])
+
+    def test_adj_verb_suffix_noun(self):
+        import odd_reason_fill as O
+        from morphology import tokenize
+        line = '汚い食べ方をする。'
+        self.assertTrue(O._adj_verb_suffix_noun(list(tokenize(line)), 0, 4))
+        line2 = '汚い食べた。'
+        self.assertFalse(O._adj_verb_suffix_noun(list(tokenize(line2)), 0, 4))
+
+    def test_short_kana_noun(self):
+        import odd_reason_fill as O
+        from morphology import tokenize
+        line = '兄は仕事のぐちを言う。'
+        toks = list(tokenize(line))
+        k = line.index('ぐち')
+        self.assertTrue(O._short_kana_noun(toks, k, k + 2))
+        self.assertFalse(O._short_kana_noun(toks, k, k + 3))
+
+    def test_eats_pair_quiet(self):
+        import fixed_still_odd as F
+        r = F._eats_particle_back('兄とで車を洗った。', {'corrected': '兄と打者を洗った。', 'details': []})
+        self.assertTrue(r['odd_spans'])
+        with _Env(CN_FSO_EATS_PAIR_QUIET='1'):
+            r = F._eats_particle_back('兄とで車を洗った。', {'corrected': '兄と打者を洗った。', 'details': []})
+            self.assertEqual((r['corrected'], r['odd_spans']), ('兄とで車を洗った。', []))
+
+
+class SpellingRivalFace(unittest.TestCase):
+    def test_rival_face(self):
+        import kana_spelling as K
+        line, done = 'わしの家は古い。', '和紙の家は古い。'
+        self.assertTrue(K._rival_noun_face(line, 0, 2, done, 0, 2))
+        line2, done2 = 'えんぴつで書く。', '鉛筆で書く。'
+        self.assertFalse(K._rival_noun_face(line2, 0, 4, done2, 0, 2))
+        with _Env(CN_SPELLING_RIVAL_FACE='0'):
+            self.assertFalse(K._rival_noun_face(line, 0, 2, done, 0, 2))
+
+
+class Purple759b(unittest.TestCase):
+    def test_nakare(self):
+        import odd_reason_fill as O
+        from morphology import tokenize
+        line = '失敗を恐るなかれ。'
+        toks = list(tokenize(line))
+        k = line.index('な')
+        self.assertTrue(O._prohibitive_nakare(toks, k - 2, k + 3))
+        self.assertFalse(O._prohibitive_nakare(list(tokenize('失敗を恐る。')), 3, 5))
+
+    def test_tsu_pairs(self):
+        import odd_reason_fill as O
+        from morphology import tokenize
+        self.assertEqual(O._tsu_pairs(list(tokenize('二人は抜きつ抜かれつだ。'))), [(3, 10)])
+        self.assertEqual(O._tsu_pairs(list(tokenize('本を読む。'))), [])
+
+    def test_kata_unknown_compound(self):
+        import noun_compound_purple as N
+        from morphology import tokenize
+        toks = list(tokenize('グリム兄弟の本。'))
+        self.assertTrue(N._compound_pair(toks, 'グリム', '兄弟'))
+        with _Env(CN_NOUN_COMPOUND_KATA_UNKNOWN='0'):
+            self.assertFalse(N._compound_pair(toks, 'グリム', '兄弟'))
+
+    def test_short_kana_head(self):
+        import odd_reason_fill as O
+        from morphology import tokenize
+        line = '店長は彼をくびにした。'
+        k = line.index('く')
+        self.assertTrue(O._short_kana_noun_head(line, list(tokenize(line)), k, k + 3))
+
+
+class KanaWordAlone763(unittest.TestCase):
+    def test_kana_after_kanji_is_not_alone(self):
+        import kana_spelling as K
+        self.assertFalse(K._kana_word_alone('検査ぶん', 2, 4))
+        self.assertFalse(K._kana_word_alone('ゅうがく旅行', 0, 4))
+        self.assertTrue(K._kana_word_alone('きょうはぶんを読む', 4, 6))
+        with _Env(CN_SPELLING_KANA_ALONE='0'):
+            self.assertTrue(K._kana_word_alone('検査ぶん', 2, 4))
+
+
+class HomophoneQuietAfter763(unittest.TestCase):
+    def test_quiet_only_when_left_as_typed(self):
+        import purple_homophone as P
+        line = '本を売っている'
+        res = {'corrected': line, 'odd_spans': [[2, 3]],
+               'odd_reasons': [(2, 3, '直した形の「名詞＋助詞＋動詞」の組が例文に無いので決められない')],
+               'homophone_quiet': [(2, 3)]}
+        self.assertEqual(P._quiet_left(line, res)['odd_spans'], [])
+        moved = dict(res, corrected='本を打っている')
+        self.assertEqual(P._quiet_left(line, moved)['odd_spans'], [[2, 3]])
+
+
+class StillOddBackSymbol763(unittest.TestCase):
+    def test_kana_to_symbol_with_purple_goes_back(self):
+        import fixed_still_odd as F
+        line = 'すごいねめ ⇒ すごいね？'
+        res = {'corrected': 'すごいね？ ⇒ すごいね？', 'odd_spans': [[4, 5]]}
+        self.assertEqual(F._still_odd_back(line, res)['corrected'], line)
+        with _Env(CN_FSO_BACK_KANA_SYMBOL='0'):
+            self.assertIsNone(F._still_odd_back(line, res))
+
+
+class NotationUnify764(unittest.TestCase):
+    def _res(self, line):
+        return {'corrected': line, 'odd_spans': [], 'odd_reasons': [], 'details': []}
+
+    def test_unify_to_tab_spelling(self):
+        import notation_unify as N
+        got = N.unify('来週の打合せです。', self._res('来週の打合せです。'), [('打ち合わせ', 'うちあわせ')])
+        self.assertEqual(got['corrected'], '来週の打ち合わせです。')
+        self.assertIn(('打合せ', '打ち合わせ', N.REASON), got['details'])
+        self.assertEqual(got['odd_spans'], [])
+
+    def test_inflected_verb(self):
+        import notation_unify as N
+        got = N.unify('宿題ができた。', self._res('宿題ができた。'), [('出来る', 'できる')])
+        self.assertEqual(got['corrected'], '宿題が出来た。')
+
+    def test_homophone_kana_not_touched(self):
+        import notation_unify as N
+        line = 'すぐにかえる。'
+        self.assertEqual(N.unify(line, self._res(line), [('帰る', 'かえる')])['corrected'], line)
+
+    def test_other_word_same_reading_not_touched(self):
+        import notation_unify as N
+        line = '駅で講演を聞く。'
+        self.assertEqual(N.unify(line, self._res(line), [('公園', 'こうえん')])['corrected'], line)
+
+    def test_arrow_line_and_switch(self):
+        import notation_unify as N
+        line = '打合せ ⇒ 打ち合わせ'
+        self.assertEqual(N.unify(line, self._res(line), [('打ち合わせ', 'うちあわせ')])['corrected'], line)
+        with _Env(CN_NOTATION_UNIFY='0'):
+            line = '来週の打合せです。'
+            self.assertEqual(N.unify(line, self._res(line), [('打ち合わせ', 'うちあわせ')])['corrected'], line)
+
+
+class StageNames765(unittest.TestCase):
+    def test_note_result_keeps_inner_name(self):
+        import stage_names as SN
+        SN._local.book = {}
+        try:
+            before = {'details': [('あ', 'い', 'かな入力')]}
+            after = {'details': [('あ', 'い', 'かな入力'), ('う', 'え', '記号')]}
+            SN.note_result('内の段', before, after)
+            SN.note_result('外の段', None, after)
+            self.assertEqual(SN.label(after), ['外の段', '内の段'])
+        finally:
+            SN._local.book = None
+
+    def test_every_body_site_has_a_name(self):
+        import stage_names as SN
+        import usage_counts as U
+        import corrector
+        keys = set(U._site_names(corrector).values())
+        self.assertTrue(keys)
+        self.assertEqual(sorted(k for k in keys if SN.name_of(k) == k), [])
+
+
+class CleanPurple767(unittest.TestCase):
+    def test_time_noun_node(self):
+        import pos_seq_odd as P
+        line = '今ので十分だ。'
+        self.assertFalse([x for x in P.spots(line) if 'ので' in x[2]])
+        with _Env(CN_POS_SEQ_NODE_TIME='0'):
+            self.assertTrue([x for x in P.spots(line) if 'ので' in x[2]])
+        self.assertTrue([x for x in P.spots('台所ので遅れた。') if 'ので' in x[2]])
+
+    def test_double_kanji(self):
+        import pos_seq_odd as P
+        self.assertTrue([x for x in P.spots('窓から見見えます。') if '2度' in x[2]])
+        self.assertFalse([x for x in P.spots('人人が集まる。') if '2度' in x[2]])
+        with _Env(CN_POS_SEQ_DOUBLE_KANJI='0'):
+            self.assertFalse([x for x in P.spots('窓から見見えます。') if '2度' in x[2]])
+
+    def test_sugoi_adverb(self):
+        import last_keystroke as LK
+        from morphology import tokenize
+        self.assertFalse(LK._conjugation_mismatch(list(tokenize('すごい食べたい。'))))
+        self.assertTrue(LK._conjugation_mismatch(list(tokenize('すごいなった。'))))
+        with _Env(CN_CONJ_SUGOI_ADV='0'):
+            self.assertTrue(LK._conjugation_mismatch(list(tokenize('すごい食べたい。'))))
+
+    def test_everyday_extra_kai(self):
+        import kanji_doubt as K
+        self.assertFalse(K.outside('甲斐'))
+
+
+class PairChoice767(unittest.TestCase):
+    def test_one_char_noun_purple_only(self):
+        import pair_choice as P
+        self.assertIn((0, 1, None), P.propose('液から歩いて三分の店です。'))
+        self.assertFalse([m for m in P.propose('駅から歩いて三分の店です。') if m[1] - m[0] == 1])
+        with _Env(CN_PAIR_ONE_CHAR='0'):
+            self.assertFalse([m for m in P.propose('液から歩いて三分の店です。') if m[1] - m[0] == 1])
+
+    def test_formal_noun_predicate(self):
+        import pair_choice as P
+        line = '海の近いところに棲んでいる。'
+        a = line.index('棲')
+        self.assertIn((a, a + 2, None), P.propose(line))
+        with _Env(CN_PAIR_PRED_FORMAL='0'):
+            self.assertNotIn((a, a + 2, None), P.propose(line))
+
+
+class KanaSplitNoun767(unittest.TestCase):
+    def test_split_kana_noun(self):
+        import odd_reason_fill as F
+        from morphology import tokenize
+        line = 'かれらは駅へ急いだ。'
+        toks = list(tokenize(line))
+        self.assertTrue(F._kana_split_noun(line, toks, 1, 4))
+        line2 = '駅でかれらは急いだ。'
+        self.assertFalse(F._kana_split_noun(line2, list(tokenize(line2)), 7, 9))
+
+
+class OccKeptDelete767(unittest.TestCase):
+    def test_delete_char_outside_commit(self):
+        import correction_entry as C
+        from analysis_work import Occurrence
+        line = '壁の色を換変えた。'
+        occ = (Occurrence(5, 8, '変えた', 'かえた'),)
+        res = {'corrected': '壁の色を換えた。', 'details': [('変', '', 'かな入力')]}
+        self.assertEqual(C._occ_kept_delete(line, res, occ)['corrected'], '壁の色を変えた。')
+        self.assertEqual(C._occ_kept_delete(line, res, ())['corrected'], '壁の色を換えた。')
+        with _Env(CN_OCC_KEEP_DELETE='0'):
+            self.assertEqual(C._occ_kept_delete(line, res, occ)['corrected'], '壁の色を換えた。')
+
+
+class TypingCheck768(unittest.TestCase):
+    def test_repeated_te_iru(self):
+        import pos_seq_odd as P
+        self.assertTrue([x for x in P.spots('毎晩ピアノを弾いているている。') if '2度' in x[2]])
+        self.assertFalse([x for x in P.spots('毎晩ピアノを弾いている。') if '2度' in x[2]])
+        with _Env(CN_POS_SEQ_REPEAT_TE='0'):
+            self.assertFalse([x for x in P.spots('毎晩ピアノを弾いているている。') if '2度' in x[2]])
+
+    def test_pred_across_yori(self):
+        import pair_choice as P
+        line = '今日の夏は去年より厚い。'
+        a = line.index('厚')
+        self.assertIn((a, a + 2, '暑い'), P.propose(line))
+        with _Env(CN_PAIR_PRED_YORI='0'):
+            self.assertNotIn((a, a + 2, '暑い'), P.propose(line))
+
+
+class PairChoiceLoose769(unittest.TestCase):
+    def test_key_alternative_loose(self):
+        import pair_choice as P
+        line = '夏休みは境地に行く予定です。'
+        a = line.index('境地')
+        self.assertIn((a, a + 2, '京都'), P.propose(line))
+        with _Env(CN_PAIR_KEY_LOOSE='0'):
+            self.assertNotIn((a, a + 2, '京都'), P.propose(line))
+
+    def test_mark_changed_word(self):
+        import pair_choice as P
+        line = '夏休みはきょうちに行く予定です。'
+        done = '夏休みは境地に行く予定です。'
+        res = {'corrected': done, 'odd_spans': [], 'details': [('きょうち', '境地', 'かな入力')]}
+        out = P.repair_line(line, res)
+        self.assertEqual(out['corrected'], done)
+        self.assertIn((4, 8), [tuple(x[:2]) for x in out['odd_spans']])
+        with _Env(CN_PAIR_ON_CHANGED='0'):
+            self.assertIs(P.repair_line(line, res), res)
+
+
+class WagoReverted770(unittest.TestCase):
+    """漢字の混じる行で、変換の打ち違いをかなに戻した所の和語の動詞は漢字にする（wago_verb）。"""
+    def test_reverted_verb(self):
+        import wago_verb as W
+        line = '明日は手紙を化区。'
+        res = {'corrected': '明日は手紙をかく。'}
+        self.assertEqual(W.repair_line(line, res)['corrected'], '明日は手紙を書く。')
+        with _Env(CN_WAGO_VERB_REVERTED='0'):
+            self.assertIs(W.repair_line(line, res), res)
+
+    def test_typed_kana_stays(self):
+        import wago_verb as W
+        res = {'corrected': '明日は手紙をかく。'}
+        self.assertIs(W.repair_line('明日は手紙をかく。', res), res)
+
+
+class BaParticle770(unittest.TestCase):
+    def test_ba_then_particle(self):
+        import pos_seq_odd as P
+        line = '雨が降ればは中止です'
+        self.assertIn((4, 6), [tuple(x[:2]) for x in P.spots(line)])
+        line2 = '花瓶の水が地理くなった'
+        self.assertTrue(any('く」は続きません' in x[2] for x in P.spots(line2)))
+        with _Env(CN_POS_SEQ_KUI_STUB='0'):
+            self.assertFalse(any('く」は続きません' in x[2] for x in P.spots(line2)))
+        with _Env(CN_POS_SEQ_BA_PARTICLE='0'):
+            self.assertNotIn((4, 6), [tuple(x[:2]) for x in P.spots(line)])
+
+
+class QuestionDeare770(unittest.TestCase):
+    def test_dare_deare(self):
+        import question_ka as Q
+        line = '誰であれそんな話は聞いたことありません。'
+        self.assertEqual(Q.unanswered_question_spans(line), [])
+        with _Env(CN_QUESTION_DEARE='0'):
+            self.assertNotEqual(Q.unanswered_question_spans(line), [])
+
+
+class PairOneCharCompound772(unittest.TestCase):
+    def test_compound_tail_one_char(self):
+        import pair_choice as P
+        line = '構成素を持たない'
+        self.assertEqual([x for x in P.propose(line) if x[:2] == (2, 3)], [])
+        with _Env(CN_PAIR_ONE_CHAR_COMPOUND='0'):
+            self.assertNotEqual([x for x in P.propose(line) if x[:2] == (2, 3)], [])
+
+
+class Mimetic773(unittest.TestCase):
+    def test_mimetic_cover(self):
+        import odd_reason_fill as F
+        line = '土からにょっきり芽が出た。'
+        self.assertTrue(F._mimetic_cover(line, 4, 9))
+        self.assertFalse(F._mimetic_cover('土からにょ芽が出た。', 3, 6))
+
+    def test_noji_pattern(self):
+        import odd_reason_fill as F
+        self.assertTrue(any(m.start() == 2 for m in F._NOJI.finditer('紙をくの字に折る')))
+
+
+class Redup775(unittest.TestCase):
+    def test_redup_cover(self):
+        import odd_reason_fill as F
+        self.assertTrue(F._mimetic_cover('外はがらがら開いた。', 2, 8))
+        self.assertFalse(F._mimetic_cover('外はがらが開いた。', 2, 7))
+        self.assertFalse(F._mimetic_cover('外はああああ開いた。', 2, 8))
+
+    def test_freq_rival(self):
+        import kana_spelling as K
+        from ime_reconvert import _freq
+        wf = _freq()
+        if not wf or '最初' not in wf:
+            self.skipTest('no wordfreq')
+        self.assertFalse(K._clearly_more_common('最初', '最初'))
+
+
+class KnownWordRevert775(unittest.TestCase):
+    def test_small_kana_toggle_breaking_table_word(self):
+        import correction_entry as C
+        line = 'すいようびにいく。'
+        fake = {'corrected': 'すいょうびにいく。', 'changed': True, 'spans': [[3, 4]], 'original_spans': [[3, 4]],
+                'details': [('よ', 'ょ', 'かな入力')], 'odd_spans': [], 'odd_reasons': []}
+        out = C._known_word_kana_revert(line, fake)
+        self.assertEqual(out['corrected'], line)
+        self.assertEqual(out['odd_spans'], [])
+
+    def test_other_change_kept(self):
+        import correction_entry as C
+        line = 'しゆくだい。'
+        fake = {'corrected': 'しゅくだい。', 'changed': True, 'spans': [[1, 2]], 'original_spans': [[1, 2]],
+                'details': [('ゆ', 'ゅ', 'かな入力')], 'odd_spans': [], 'odd_reasons': []}
+        self.assertEqual(C._known_word_kana_revert(line, fake)['corrected'], 'しゅくだい。')
+
+    def test_lazy_tokenizer(self):
+        import morphology as M
+        if not M.HAS_JANOME:
+            self.skipTest('no janome')
+        self.assertTrue(M.tokenize('雨が降る'))
+        self.assertIsNotNone(M._TOKENIZER)
+
+
+class CountGuard775(unittest.TestCase):
+    def test_count_readings(self):
+        import correction_entry as C
+        nums, counters = C._count_readings()
+        self.assertIn('にじゅうさん', nums)
+        if counters:
+            self.assertIn('まい', counters)
+
+    def test_rare_word_over_count_reverted(self):
+        import correction_entry as C
+        nums, counters = C._count_readings()
+        if 'じ' not in counters:
+            self.skipTest('no counters')
+        before = {'corrected': 'ろくじからです。'}
+        after = {'corrected': '六字からです。'}
+        got = C._lattice_count_guard('ろくじからです。', before, after)
+        from ime_reconvert import _freq
+        wf = _freq() or {}
+        if (wf.get('六字') or 999) > C.COUNT_GUARD_COMMON:
+            self.assertIs(got, before)
+
+
+class SmallVowelExtra776(unittest.TestCase):
+    def test_extra_change_refused(self):
+        import odd_respell as O
+        res = {'corrected': 'はしるぅ。'}
+        out = {'corrected': 'はじるう。'}
+        self.assertIs(O._small_vowel_extra_guard(res, out, 'はしるぅ。'), res)
+
+    def test_plain_fix_kept(self):
+        import odd_respell as O
+        res = {'corrected': 'はしるぅ。'}
+        out = {'corrected': 'はしるう。'}
+        self.assertIs(O._small_vowel_extra_guard(res, out, 'はしるぅ。'), out)
+
+
+class FixBacked777(unittest.TestCase):
+    def test_okurigana_only_not_fixed(self):
+        import ime_reconvert as I
+        self.assertFalse(I._fix_backed('見出し追加', 0, 3, '見出追加'))
+
+    def test_unrecorded_word_not_fixed(self):
+        import ime_reconvert as I, kanji_guess
+        old = kanji_guess._IME_READINGS_PROVIDER
+        try:
+            kanji_guess._IME_READINGS_PROVIDER = None
+            # 記録を求めるのは CN_RECONVERT_FIX_BACKED_RECORD=1 の時だけ（2026-12-01）。記録が無い名詞を名詞に替えるだけ
+            # なら直さない（CN_RECONVERT_FIX_BACKED_POS）。品詞が替わる所（名詞＋助動詞 → 名詞）は直す
+            self.assertFalse(I._fix_backed('花の形容', 2, 4, '花の慶陽'))
+            with _Env(CN_RECONVERT_FIX_BACKED_POS='0'):
+                self.assertTrue(I._fix_backed('花の形容', 2, 4, '花の慶陽'))
+            self.assertTrue(I._fix_backed('皆彷徨う', 1, 4, '皆様用'))
+            with _Env(CN_RECONVERT_FIX_BACKED_RECORD='1'):
+                self.assertFalse(I._fix_backed('花の形容', 2, 4, '花の慶陽'))
+                kanji_guess._IME_READINGS_PROVIDER = lambda face: ['けいよう'] if face == '形容' else []
+                self.assertTrue(I._fix_backed('花の形容', 2, 4, '花の慶陽'))
+        finally:
+            kanji_guess._IME_READINGS_PROVIDER = old
+
+    def test_face_already_on_line(self):
+        import ime_reconvert as I
+        self.assertFalse(I._fix_backed('かい（会、回、階）', 6, 7, 'かい（会、回、回）'))
+
+
+class LastKeyCount778(unittest.TestCase):
+    def test_count_word(self):
+        import last_keystroke as L, correction_entry as C
+        if not C._count_readings()[1]:
+            self.skipTest('no counters')
+        self.assertTrue(L._count_word('ななまい'))
+        self.assertFalse(L._count_word('ななめ'))
+
+
+class CountPurple779(unittest.TestCase):
+    def test_count_spans(self):
+        import odd_reason_fill as F, correction_entry as C
+        if not C._count_readings()[1]:
+            self.skipTest('no counters')
+        line = 'はちまいのかみ'
+        self.assertIn((0, 4), F._count_spans(line))
+        self.assertEqual(F._count_spans('ごはんをたべる'), [])
+
+    def test_drop(self):
+        import odd_reason_fill as F, correction_entry as C
+        if not C._count_readings()[1]:
+            self.skipTest('no counters')
+        line = 'はちまいのかみ'
+        res = {'corrected': line, 'odd_spans': [(2, 4)], 'odd_reasons': [(2, 4, 'x')]}
+        self.assertEqual(F.drop_count_expression(line, res)['odd_spans'], [])
+
+
+class KanaNoun781(unittest.TestCase):
+    def test_one_mora_count(self):
+        import odd_reason_fill as F, correction_entry as C
+        if not C._count_readings()[1]:
+            self.skipTest('no counters')
+        self.assertIn((0, 3), F._count_spans('ごふんまつ'))
+        # 1拍の数は行頭か句読点の後だけ
+        self.assertEqual(F._count_spans('ねごふんまつ'), [])
+
+    def test_kana_noun_window(self):
+        import fixed_still_odd as F
+        text = 'すこしさむいので、まどを閉めた。'
+        w = F.still_odd(text)
+        if w is None or F.still_odd('すこしさむいので、窓を閉めた。') is not None:
+            self.skipTest('window differs')
+        self.assertTrue(F._kana_noun_window(text, w))
+
+    def test_frame_same_cover(self):
+        import correction_entry as C
+        line = 'ほんのよやくをわすれていた。'
+        done = '本の予約を忘れていた。'
+        r = C._frame_guard(line, {'corrected': done})
+        self.assertEqual(r.get('corrected'), done)
+
+
+class WordSeg782(unittest.TestCase):
+    def test_segments(self):
+        import correction_entry as C
+        self.assertTrue(C._common_word_segments('かいぎのじかん'))
+        self.assertFalse(C._common_word_segments('かいぎのじか'))
+        self.assertFalse(C._common_word_segments('かいぎ'))
+
+
+class LatticeKata782(unittest.TestCase):
+    def test_kata_stem_reverted(self):
+        import correction_entry as C
+        before = {'corrected': 'あすは、はれるでしょう。'}
+        after = {'corrected': 'あすは、ハレるでしょう。'}
+        self.assertIs(C._lattice_kata_guard(before['corrected'], before, after), before)
+        ok = {'corrected': 'あすは、ハレの日。'}
+        self.assertIs(C._lattice_kata_guard(before['corrected'], {'corrected': 'あすは、はれの日。'}, ok), ok)
+
+
+class WordSegDrop783(unittest.TestCase):
+    def test_drop(self):
+        import odd_reason_fill as F, correction_entry as C
+        if not C._common_word_segments('かいぎのじかんは'):
+            self.skipTest('table')
+        line = 'かいぎのじかんは、あとで。'
+        res = {'corrected': line, 'odd_spans': [(2, 5)], 'odd_reasons': [(2, 5, 'x')]}
+        self.assertEqual(F.drop_word_segment_run(line, res)['odd_spans'], [])
+        line = 'かいぎのじか、あとで。'
+        res = {'corrected': line, 'odd_spans': [(2, 5)], 'odd_reasons': [(2, 5, 'x')]}
+        self.assertEqual(F.drop_word_segment_run(line, res)['odd_spans'], [(2, 5)])
+
+
+class WagoRelClause784(unittest.TestCase):
+    def test_relative_clause_not_intransitive(self):
+        import wago_verb as W
+        line = 'きのうかったほん'
+        res = {'corrected': 'きのうかった本', 'details': []}
+        got = W.repair_line(line, res).get('corrected') or ''
+        self.assertNotIn('勝', got)
+
+
+class KanaNounFix785(unittest.TestCase):
+    def test_fix_case(self):
+        import fixed_still_odd as F
+        text = 'ねるまえに、電気を消してね。'
+        if F.still_odd('寝る前に、電気を消してね。') is not None or F.still_odd('ねる前に、電気を消してね。') is not None:
+            self.skipTest('cost')
+        self.assertTrue(F._kana_noun_window(text, (0, len(text)), limit=10))
+
+
+class WordSegOne786(unittest.TestCase):
+    def test_single_word_run(self):
+        import odd_reason_fill as F, correction_entry as C
+        if not C._common_word_segments('じかん', 1):
+            self.skipTest('table')
+        line = 'あれは、じかんテスト。'
+        res = {'corrected': line, 'odd_spans': [(3, 6)], 'odd_reasons': [(3, 6, 'x')]}
+        self.assertEqual(F.drop_word_segment_run(line, res)['odd_spans'], [])
+
+
+class SameReadingList787(unittest.TestCase):
+    def test_list_kept(self):
+        import odd_respell as O
+        base = 'こうか（効果、硬貨、高価、校歌、降下）'
+        res = {'corrected': base}
+        out = {'corrected': base.replace('降下', '高架下')}
+        self.assertIs(O._same_reading_list_guard(res, out, base), res)
+        other = {'corrected': base.replace('降下', '降下だ')}
+        self.assertIs(O._same_reading_list_guard(res, other, base), other)
+
+
+class TeFinal788(unittest.TestCase):
+    def test_te_ne_window(self):
+        import fixed_still_odd as F
+        self.assertIsNone(F.still_odd('静かにしてね。'))
+
+
+class SameReadingFar789(unittest.TestCase):
+    def test_conversion_not_fix(self):
+        import fixed_still_odd as F
+        F._ORIG[0] = 'きのうかったほん'
+        try:
+            self.assertTrue(F._away_from_fix('きのう買った本', 4, 7))
+        finally:
+            F._ORIG[0] = None
+        F._ORIG[0] = 'きのうかtったほん'
+        try:
+            self.assertFalse(F._away_from_fix('きのうかったほん', 3, 5))
+        finally:
+            F._ORIG[0] = None
+
+
+class KeyslipCompound790(unittest.TestCase):
+    def test_common_compound(self):
+        import keyslip_window as K
+        text = 'その行選択は'
+        if not K._word_compound(text, 2, 5):
+            self.skipTest('parse')
+        self.assertTrue(K._common_word_compound(text, 2, 5))
+
+
+class KataSuffix791(unittest.TestCase):
+    def test_revert(self):
+        import correction_entry as C
+        line = 'メモ用の紙'
+        got = C._kata_suffix_revert(line, {'corrected': 'メモ様の紙', 'details': [['メモ用', 'メモ様', 'x']]})
+        self.assertEqual(got.get('corrected'), line)
+        keep = {'corrected': 'メモ用の髪', 'details': []}
+        self.assertEqual(C._kata_suffix_revert(line, keep).get('corrected'), 'メモ用の髪')
+
+
+class AdjNounNi792(unittest.TestCase):
+    def test_revert(self):
+        import correction_entry as C
+        if 'きゅう' not in C._adj_noun_readings():
+            self.skipTest('janome')
+        line = 'あめがきゅうにふった'
+        got = C._adj_noun_ni_revert(line, {'corrected': 'あめが球にふった', 'details': []})
+        self.assertEqual(got.get('corrected'), line)
+        ok = {'corrected': 'あめが急にふった', 'details': []}
+        self.assertEqual(C._adj_noun_ni_revert(line, ok).get('corrected'), 'あめが急にふった')
+
+
+class FrameSameMulti793(unittest.TestCase):
+    def test_map_back(self):
+        import correction_entry as C, difflib
+        line, done = 'にもつをとりこんだ', 'にもつを取り込んだ'
+        ops = difflib.SequenceMatcher(None, line, done, autojunk=False).get_opcodes()
+        self.assertEqual(C._map_back(ops, 4), 4)
+        self.assertEqual(C._map_back(ops, 8), 8)
+
+    def test_guard_keeps(self):
+        import correction_entry as C
+        line, done = 'さかなをとりこんだ', 'さかなを取り込んだ'
+        r = C._frame_guard(line, {'corrected': done})
+        self.assertEqual(r.get('corrected'), done)
+
+
+
+class KanaNoun3_794(unittest.TestCase):
+    def test_split_noun(self):
+        import odd_reason_fill as O
+        from morphology import tokenize
+        line = 'いつもえいがをみる'
+        self.assertTrue(O._kana_noun3_explained(line, list(tokenize(line)), 0, len(line)))
+
+    def test_one_word_noun_not_counted(self):
+        import odd_reason_fill as O
+        from morphology import tokenize
+        line = 'たまにじてんをひく'
+        self.assertFalse(O._kana_noun3_explained(line, list(tokenize(line)), 0, len(line)))
+
+    def test_purple_on_fix(self):
+        import os
+        import correction_entry as C
+        line = 'いつもかぞくとたべる'
+        self.assertEqual(C._kana_noun_purples(line, [(0, len(line))]), {(0, len(line))})
+        r = {'corrected': 'いつもかぞくと食べる', 'odd_spans': [(0, len(line))]}
+        out = C._purple_on_fix(line, r)
+        self.assertEqual(out.get('corrected'), 'いつもかぞくと食べる')
+        self.assertFalse(out.get('odd_spans'))
+        os.environ['CN_PURPLE_ON_FIX_KANA_NOUN'] = '0'
+        try:
+            out = C._purple_on_fix(line, r)
+            self.assertEqual(out.get('corrected'), line)
+        finally:
+            del os.environ['CN_PURPLE_ON_FIX_KANA_NOUN']
+
+
+
+class KanaNounInner795(unittest.TestCase):
+    R = '品詞として識別できない（かなの並びに説明が付かない）'
+
+    def _run(self):
+        import odd_reason_fill as O
+        line = 'すいようびはへやでえをかいた'
+        n = len(line)
+        r = {'corrected': line, 'odd_spans': [(1, n)], 'odd_reasons': [(n - 3, n, self.R)]}
+        return O.fill(line, r).get('odd_spans')
+
+    def test_inner_reason(self):
+        self.assertFalse(self._run())
+
+    def test_flag_off(self):
+        import os
+        os.environ['CN_ODD_REASON_KANA_NOUN_INNER'] = '0'
+        try:
+            self.assertTrue(self._run())
+        finally:
+            del os.environ['CN_ODD_REASON_KANA_NOUN_INNER']
+
+
+
+class FillerWordFixed795(unittest.TestCase):
+    def _run(self, done):
+        import odd_reason_fill as O
+        line = 'へやのまどをしめる'
+        r = {'corrected': done, 'odd_spans': [(3, 5)], 'odd_reasons': [(3, 5, O.FILLER_ONE)]}
+        return O.drop_filler_in_word(line, r).get('odd_spans')
+
+    def test_fix_elsewhere(self):
+        self.assertEqual(self._run('へやのまどを閉める'), [])
+
+    def test_fix_next_to_purple(self):
+        self.assertEqual(self._run('へやのまど小閉める'), [(3, 5)])
+
+    def test_flag_off(self):
+        import os
+        os.environ['CN_ODD_REASON_FILLER_WORD_FIXED'] = '0'
+        try:
+            self.assertEqual(self._run('へやのまどを閉める'), [(3, 5)])
+        finally:
+            del os.environ['CN_ODD_REASON_FILLER_WORD_FIXED']
+
+
+
+class EatsPairSameReading795(unittest.TestCase):
+    def test_same_reading_quiet(self):
+        import fixed_still_odd as F
+        line = 'へやにはいってすわる'
+        r = F._eats_particle_back(line, {'corrected': 'へやに入ってすわる', 'details': []})
+        self.assertEqual(r.get('corrected'), line)
+        self.assertEqual(r.get('odd_spans'), [])
+
+    def test_flag_off(self):
+        import os
+        import fixed_still_odd as F
+        line = 'へやにはいってすわる'
+        os.environ['CN_FSO_EATS_PAIR_SAME_READING'] = '0'
+        try:
+            r = F._eats_particle_back(line, {'corrected': 'へやに入ってすわる', 'details': []})
+            self.assertEqual(r.get('odd_spans'), [(3, 5)])
+        finally:
+            del os.environ['CN_FSO_EATS_PAIR_SAME_READING']
+
+
+
+class LatticeOneFamiliarRare796(unittest.TestCase):
+    def test_rare_mixed_face_not_counted(self):
+        import kana_lattice_place as L
+        places, doubts = L.propose('よるにぎゅうにゅうをのむ', None, None)
+        self.assertIn((3, 9, '牛乳'), places)
+        self.assertEqual(doubts, [])
+        with _Env(CN_LATTICE_ONE_FAMILIAR_RARE='0'):
+            places, doubts = L.propose('よるにぎゅうにゅうをのむ', None, None)
+            self.assertEqual(doubts, [(3, 9)])
+
+    def test_done_to_line(self):
+        import kana_lattice_place as L
+        self.assertEqual(L._done_to_line('あいうえお', 'あいうえお', 1, 3), (1, 3))
+        self.assertEqual(L._done_to_line('おかあさんとこうえん', 'お母さんとこうえん', 5, 9), (6, 10))
+        self.assertIsNone(L._done_to_line('おかあさんとこうえん', 'お母さんとこうえん', 0, 3))
+
+
+
+class LatticeNextToDoubt796(unittest.TestCase):
+    def _run(self):
+        import kana_lattice_place as L
+        p0 = L.propose
+        L.propose = lambda t, s, d, *a, **k: ([(3, 5, '塩')], [(1, 3)])
+        try:
+            line = 'たとうしおをかう'
+            return L.repair_line(line, {'corrected': line, 'odd_spans': []}, None, None)
+        finally:
+            L.propose = p0
+
+    def test_no_place_next_to_doubt(self):
+        r = self._run()
+        self.assertEqual(r.get('corrected'), 'たとうしおをかう')
+        self.assertEqual(r.get('odd_spans'), [(1, 3)])
+
+    def test_flag_off(self):
+        with _Env(CN_LATTICE_NEXT_TO_DOUBT='0'):
+            self.assertEqual(self._run().get('corrected'), 'たとう塩をかう')
+
+
+
+class PosSeqKanaWord797(unittest.TestCase):
+    def test_kana_word_not_verb_plural(self):
+        import pos_seq_odd as P
+        self.assertEqual(P.spots('本当はひらがなで書く'), [])
+
+    def test_verb_plural_kept(self):
+        import pos_seq_odd as P
+        self.assertTrue(P.spots('空気を入れらた'))
+
+    def test_flag_off(self):
+        import pos_seq_odd as P
+        with _Env(CN_POS_SEQ_KANA_WORD='0'):
+            self.assertTrue(P.spots('本当はひらがなで書く'))
+
+
+
+class StillOddLine798(unittest.TestCase):
+    def _with_orig(self, orig, f):
+        import fixed_still_odd as F
+        F._ORIG[0] = orig
+        try:
+            return f(F)
+        finally:
+            F._ORIG[0] = None
+
+    def test_noun_end_orig(self):
+        self.assertTrue(self._with_orig('海外流行', lambda F: F._end_kept('旅行')))
+        with _Env(CN_FIXED_STILL_ODD_OPEN_NOUN_ORIG='0'):
+            self.assertFalse(self._with_orig('海外流行', lambda F: F._end_kept('旅行')))
+
+    def test_verb_end_orig(self):
+        self.assertFalse(self._with_orig('花が咲く', lambda F: F._end_kept('差額')))
+
+    def test_line_improved(self):
+        orig, text = '寄生に辿り着く', '帰省に辿り着く'
+        self.assertIsNone(self._with_orig(orig, lambda F: F.still_odd(text)))
+        with _Env(CN_FIXED_STILL_ODD_LINE_IMPROVED='0'):
+            self.assertEqual(self._with_orig(orig, lambda F: F.still_odd(text)), 'fix')
+
+
+
+class KanaKataMixParticle799(unittest.TestCase):
+    def test_particle_after_katakana_word(self):
+        # 片仮名の語の後ろの と が助詞（ケーキ｜という）なら、表の語（ケーキト）に寄せない（2026-12-01）
+        import kana_kata_mix as K
+        import loanword as LW
+        old = LW._katakana_targets
+        LW._katakana_targets = lambda store: {'けーきと': 'ケーキト'}
+        try:
+            line = '甘いケーキというのは'
+            self.assertEqual(K.fix(line, {'corrected': line}, None)['corrected'], line)
+            with _Env(CN_KANA_KATA_MIX_PARTICLE='0'):
+                got = K.fix(line, {'corrected': line}, None)['corrected']
+            self.assertIn(got, (line, '甘いケーキトいうのは'))
+        finally:
+            LW._katakana_targets = old
+
+
+class RewriteDoubtCounter799(unittest.TestCase):
+    def test_numeral_counter_is_not_piece(self):
+        # 数＋助数詞（四｜本）は切れ端の紫にしない（2026-12-01）
+        import rewrite_doubt as R
+        self.assertEqual(R.doubts('死本の木', {}, {'corrected': '四本の木'}), [])
+        with _Env(CN_REWRITE_DOUBT_COUNTER='0'):
+            self.assertEqual(R.doubts('死本の木', {}, {'corrected': '四本の木'}), [(0, 1)])
+
+
+class StillOddWagoVerb799(unittest.TestCase):
+    def test_kana_verb_left_after_fix(self):
+        # 直した行に かなの和語の動詞が残って高いだけなら、動詞を漢字にした行を答えに（2026-12-01）
+        import fixed_still_odd as F
+        got = F._mark('てかみをかく', {'corrected': '手紙をかく', 'odd_spans': []})
+        self.assertEqual(got['corrected'], '手紙を書く')
+        self.assertFalse(got.get('odd_spans'))
+        with _Env(CN_FSO_WAGO_VERB='0'):
+            got0 = F._mark('てかみをかく', {'corrected': '手紙をかく', 'odd_spans': []})
+        self.assertEqual(got0['corrected'], '手紙をかく')
+
+
+class TeDroppedShortKu799(unittest.TestCase):
+    def test_lone_ku_gets_purple_not_te(self):
+        # 連用形＋1字の く には て を足さず紫（2026-12-01）
+        import te_dropped as T
+        line = 'いぬがなかせく'
+        r = T.repair_line(line, {'corrected': line}, ())
+        self.assertEqual(r.get('corrected'), line)
+        with _Env(CN_TE_CONTRACTED_KU='0'):
+            r0 = T.repair_line(line, {'corrected': line}, ())
+        self.assertIn(r0.get('corrected'), (line, 'いぬがなかせてく'))
+        self.assertEqual(T.repair_line('ドアをあけおく', {'corrected': 'ドアをあけおく'}, ()).get('corrected'), 'ドアをあけておく')
+
+
+class KanjiToParticleMarkKey799(unittest.TestCase):
+    def test_mark_key_slip_reading(self):
+        # 打った読み かせ（か＋゛ のつもりで隣の せ）を IME が漢字にした所を が に直すのは、語の頭の作り直しではない
+        import kanji_guess
+        import still_odd_back as B
+        import fixed_still_odd as F
+        old = kanji_guess._IME_READINGS_PROVIDER
+        kanji_guess._IME_READINGS_PROVIDER = lambda s: {'桛': ['かせ']}.get(s, [])
+        try:
+            r = {'corrected': '話すことができます', 'details': [('桛', 'が', sorted(F.RESPELL)[0])]}
+            self.assertIsNone(B.kanji_to_particle_back('話すこと桛できます', r))
+            with _Env(CN_KANJI_TO_PARTICLE_MARK_KEY='0'):
+                self.assertIsNotNone(B.kanji_to_particle_back('話すこと桛できます', r))
+        finally:
+            kanji_guess._IME_READINGS_PROVIDER = old
+
+
+class FrameVerbSwapCount799(unittest.TestCase):
+    def test_count_supports_same_reading_swap(self):
+        # 元の組も例文に無く、新しい動詞が を で取る名詞の数で元の動詞の3倍以上なら戻さない（2026-12-01）
+        import correction_entry as ce
+        from morphology import tokenize
+        t = list(tokenize('昔話を話す'))
+        self.assertTrue(ce._frame_verb_swap_ok('昔話を放す', 3, 5, '昔話を話す', t[0], t[1], t[2]))
+        with _Env(CN_FRAME_VERB_SWAP_COUNT='0'):
+            self.assertFalse(ce._frame_verb_swap_ok('昔話を放す', 3, 5, '昔話を話す', t[0], t[1], t[2]))
+
+
+class DropAmbiguity798(unittest.TestCase):
+    def test_word_head(self):
+        import drop_ambiguity as D
+        l, d = '透す咳を受けた', '透析を受けた'
+        # 前の字が接頭詞（再｜きすれ）なら、離れても語を割ったことにならない（run850）
+        from morphology import tokenize
+        D._DI[0] = None
+        toks = list(tokenize('再きすれ'))
+        if toks and toks[0].pos == '接頭詞':
+            self.assertFalse(D._splits_fixed_word('再度すれ', 1, toks, 1))
+        self.assertIsNone(D.check(l, {'corrected': d}, None).get('odd_spans'))
+        with _Env(CN_DROP_AMBIGUITY_WORD_HEAD='0'):
+            self.assertEqual(D.check(l, {'corrected': d}, None).get('odd_spans'), [(1, 3)])
+
+    def test_substitution(self):
+        import drop_ambiguity as D
+        l, d = '要船して休む', '優先して休む'
+        self.assertIsNone(D.check(l, {'corrected': d}, None).get('odd_spans'))
+        with _Env(CN_DROP_AMBIGUITY_SUBST='0'):
+            self.assertEqual(D.check(l, {'corrected': d}, None).get('odd_spans'), [(0, 2)])
+
+
+class StillOddMark798(unittest.TestCase):
+    def test_honorific_stem(self):
+        import fixed_still_odd as F
+        r = {'corrected': '午後お貸しします', 'details': [['菓子', '貸し', 'お＋動詞＋する']]}
+        self.assertFalse(F._mark('午後お菓子します', dict(r)).get('odd_spans'))
+        with _Env(CN_FSO_HONORIFIC_STEM='0'):
+            self.assertEqual(F._mark('午後お菓子します', dict(r)).get('odd_spans'), [(3, 5)])
+
+
+class WordPairKunKango802(unittest.TestCase):
+    def test_kun_read_kango(self):
+        import word_pair_mark as W
+        t = list(tokenize('花記'))
+        if len(t) == 2 and t[0].reading == 'はな' and (t[1].pos_sub or '').startswith('接尾'):
+            self.assertTrue(W._kun_read_kango(t[0], t[1]))
+            with _Env(CN_WORD_PAIR_KUN_KANGO='0'):
+                self.assertFalse(W._kun_read_kango(t[0], t[1]))
+        t = list(tokenize('待ち外'))
+        if len(t) == 2:
+            self.assertFalse(W._kun_read_kango(t[0], t[1]))
+
+
+class LiteralArrowPair802(unittest.TestCase):
+    def test_arrow_pair(self):
+        import literal_examples as L
+        x = '字の例（会識室 → 会議室）'
+        self.assertEqual(L._arrow_pair_ranges(x), [])     # 既定は見ない（試しのタブの左を直す）
+        with _Env(CN_LITERAL_ARROW_PAIR='1'):
+            got = [x[a:b] for a, b in L.protected_ranges(x)]
+            self.assertIn('会識室', got)
+            self.assertIn('会議室', got)
+            self.assertEqual(L.protected_ranges('設定 → 表示 を開く'), [])
+
+    def test_expression_assertion(self):
+        import literal_examples as L
+        for x in ('「花の線」は、確かに成立している', '「花の線」が自然であり、よく使う'):
+            self.assertEqual([x[a:b] for a, b in L.protected_ranges(x)], ['花の線'])
+
+    def test_guard_drops_reverted_detail(self):
+        import literal_guard as G
+        x = '字の例（会識室 → 会議室）'
+        r = {'corrected': '字の例（会議室 → 会議室）', 'details': [['会識室', '会議室', 'かな入力']]}
+        os.environ['CN_LITERAL_ARROW_PAIR'] = '1'
+        try:
+            got = G.guard(x, r)
+        finally:
+            os.environ.pop('CN_LITERAL_ARROW_PAIR', None)
+        self.assertEqual(got['corrected'], x)
+        self.assertEqual(got['details'], [])
+        with _Env(CN_LITERAL_GUARD_SRC='0', CN_LITERAL_ARROW_PAIR='1'):
+            self.assertEqual(len(G.guard(x, r)['details']), 1)
+
+
+class ImeRecordedPc802(unittest.TestCase):
+    """PC の IME（IFELanguage）の答えがある時の直し（作った例・IME は差し替え）。"""
+
+    def test_mark_line_reading_skips_ime_reverse(self):
+        import odd_respell as O
+        import ime_reconvert as IR
+        text = 'カア゜ド'
+        old = dict(IR._IME_REVERSE)
+        IR._IME_REVERSE[text] = ('かあまるど', ((0, 1, 0, 1), (1, 2, 1, 2), (2, 3, 2, 4), (3, 4, 4, 5)))
+        try:
+            self.assertNotEqual(O._line_reading(text), 'かあまるど')
+            with _Env(CN_RESPELL_IME_REVERSE_MARK='0'):
+                self.assertEqual(O._line_reading(text), 'かあまるど')
+        finally:
+            IR._IME_REVERSE.clear(); IR._IME_REVERSE.update(old)
+
+    def test_kanji_to_particle_ime_reverse(self):
+        import kanji_guess
+        import still_odd_back as B
+        import fixed_still_odd as F
+        import ime_reconvert as IR
+        old = kanji_guess._IME_READINGS_PROVIDER
+        kanji_guess._IME_READINGS_PROVIDER = lambda s: []
+        try:
+            r = {'corrected': '話すことができます', 'details': [('桛', 'が', sorted(F.RESPELL)[0])]}
+            with mock.patch.object(IR, 'ime_reverse_reading', lambda t, a, b: 'かせ' if t[a:b] == '桛' else None):
+                self.assertIsNone(B.kanji_to_particle_back('話すこと桛できます', r))
+                with _Env(CN_KANJI_TO_PARTICLE_MARK_IME='0'):
+                    self.assertIsNotNone(B.kanji_to_particle_back('話すこと桛できます', r))
+        finally:
+            kanji_guess._IME_READINGS_PROVIDER = old
+
+    def test_respell_reverse_roundtrip(self):
+        import correction_entry as ce
+        import ime_reconvert as IR
+        import ime_language as L
+        line = '花の咲長利'
+        conv = {'はなのさきおさとし': '花の先長聡', 'さきおさとし': '先長聡'}
+
+        class _Ime:
+            available = True
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def convert(self, r): return conv.get(r)
+        old = dict(IR._IME_REVERSE)
+        IR._IME_REVERSE[line] = ('はなのさきおさとし', ((0, 1, 0, 2), (1, 2, 2, 3), (2, 3, 3, 5), (3, 4, 5, 7), (4, 5, 7, 9)))
+        try:
+            with mock.patch.object(L, 'JapaneseIME', _Ime):
+                out = {'corrected': '花の先おととし'}
+                self.assertTrue(ce._respell_reverse_unconfirmed(line, {'corrected': line}, out))
+                conv['さきおさとし'] = '咲長利'
+                self.assertFalse(ce._respell_reverse_unconfirmed(line, {'corrected': line}, out))
+                conv['さきおさとし'] = '先長聡'
+                with _Env(CN_RESPELL_IME_ROUNDTRIP='0'):
+                    self.assertFalse(ce._respell_reverse_unconfirmed(line, {'corrected': line}, out))
+        finally:
+            IR._IME_REVERSE.clear(); IR._IME_REVERSE.update(old)
+
+
+class KanaNounSuffix805(unittest.TestCase):
+    """紫の所の読み直しがかなの名詞＋漢字の接尾の切れ端を作らない・打ち違いの見立てのある紫は見出しの形でも残す（作った例）"""
+
+    def test_kana_noun_suffix_rejected(self):
+        import correction_entry as ce
+        self.assertTrue(ce._kana_noun_kanji_suffix('ねこ汰', {'corrected': 'ねこ汰'}, {'corrected': 'ねこ用'}))
+        self.assertFalse(ce._kana_noun_kanji_suffix('猫汰', {'corrected': '猫汰'}, {'corrected': '猫用'}))
+
+    def test_label_keeps_slip_reason(self):
+        import odd_reason_fill as F
+        r = F.fill('ねこ汰', {'corrected': 'ねこ汰', 'odd_spans': [(2, 3)],
+                             'odd_reasons': [(2, 3, '「汰」は常用漢字の外の字で、打ち違いを戻すとより自然な文になります')]})
+        self.assertEqual(r.get('odd_spans'), [(2, 3)])
+
+
+class SameReadArrow806(unittest.TestCase):
+    """読みの同じ A → B は両側を守り、読みの違う 打ち違い → 正しい形 は守らない・数字の読み直し・形容詞の語幹＋名詞（作った例）"""
+
+    def test_same_reading_pair(self):
+        import literal_examples as L
+        self.assertTrue(L._arrow_pair_ranges('- はるかぜ → 春かぜ'))
+        self.assertEqual(L._arrow_pair_ranges('てきがい ⇒ まちがい'), [])
+        # 2字以上の漢字の並びは語の読みで見る（字ごとの読みをつないだ がく｜こう は通さない）
+        self.assertFalse(L._kanji_reads_as('学校', 'がくこう'))
+        self.assertTrue(L._kanji_reads_as('学校', 'がっこう'))
+
+    def test_digit_respell(self):
+        import correction_entry as ce
+        self.assertTrue(ce._digit_respelled('ねこ１', {'corrected': 'ねこ１'}, {'corrected': 'ねこ地位'}))
+        self.assertFalse(ce._digit_respelled('ねこ１', {'corrected': 'ねこ１'}, {'corrected': '猫１'}))
+
+    def test_adj_stem_head(self):
+        import keyslip_window as K
+        from morphology import tokenize
+        t = list(tokenize('細枝'))
+        self.assertTrue(K._adj_stem_head(t, 0, len(t)))
+        t = list(tokenize('変度'))
+        self.assertFalse(K._adj_stem_head(t, 0, len(t)))
+
+
+class ArrowKanaFace809(unittest.TestCase):
+    """「A → B」の A がひらがなだけなら、同じ読みの漢字に替えただけの直しは戻す・読みの替わる直しは残す（作った例）"""
+
+    def test_same_reading_kanji_reverted(self):
+        import literal_guard as G
+        line = '例: がっこう→学考、の形を止める'
+        r = G._arrow_kana_face(line, {'corrected': line.replace('がっこう', '学校')})
+        self.assertEqual(r.get('corrected'), line)
+
+    def test_coord_single_noun_plain(self):
+        import ime_class_mark as M
+        self.assertTrue(M._plain_here('ねこと犬が好き', 3, 4))
+
+    def test_typo_fix_kept(self):
+        import literal_guard as G
+        r = G._arrow_kana_face('がっくう ⇒ がっこう', {'corrected': '学校 ⇒ がっこう'})
+        self.assertEqual(r.get('corrected'), '学校 ⇒ がっこう')
+
+
+class Gohantei811(unittest.TestCase):
+    def test_face_reads_by_chars(self):
+        import last_keystroke as lk
+        self.assertTrue(lk._face_reads_by_chars('長押しの', 'ながおしの'))
+        self.assertFalse(lk._face_reads_by_chars('霧が内容名も', 'きりがないようなも'))
+        self.assertFalse(lk._face_reads_by_chars('長押しの', 'ながおすの'))
+
+    def test_sure_clause_char_reading(self):
+        import last_keystroke as lk
+        self.assertEqual(lk._reading_sure_clauses('長押しの時間は', [(0, 7, 'ながおしのじかんは', 7)]), set())
+
+
+class Gohantei810(unittest.TestCase):
+    """2026-12-03 うにの誤判定タブの型（作った例）"""
+
+    def test_kana_kata_particle_head(self):
+        import kana_kata_mix as K
+        import correction_entry as ce
+        store = ce.WordStore() if hasattr(ce, 'WordStore') else None
+        # 内容の語のすぐ後ろの助詞 は を片仮名の語の頭にしない（とき｜は｜ボタン の形）
+        line = '開くときはボタンを押す'
+        r = K.fix(line, {'corrected': line}, store)
+        self.assertEqual(r.get('corrected'), line)
+
+    def test_english_not_romaji(self):
+        import odd_respell as o
+        self.assertTrue(o._english_not_romaji('ok'))
+        self.assertFalse(o._english_not_romaji('no'))
+        self.assertFalse(o._english_not_romaji('ky'))
+        self.assertFalse(o._english_not_romaji('by'))
+
+    def test_ba_to_quote(self):
+        import pos_seq_odd as P
+        self.assertEqual([x for x in P.spots('晴れればと願う') if '「ば」' in x[2]], [])
+        self.assertTrue([x for x in P.spots('離せばは困る') if '「ば」' in x[2]])
+
+    def test_formal_noun_doubt(self):
+        import kana_lattice_place as L
+        line = '書くようにし、'
+        self.assertTrue(L._not_noun_word(line, 2, 6))
+
+    def test_kata_run_piece(self):
+        import ime_reconvert as I
+        self.assertTrue(I._kata_run_piece('画面にオンタップする', (3, 5)))
+        self.assertFalse(I._kata_run_piece('画面にオンする', (3, 5)))
+
+    def test_filler_long(self):
+        import broken_shape as B
+        line = '入力があー動作が重い'
+        self.assertFalse(any('1字が混じって' in x[2] for x in B.spans(line)))
+
+
+class SuffixChain802(unittest.TestCase):
+    def test_still_odd_skips_suffix_window(self):
+        import fixed_still_odd as F
+        self.assertIsNone(F.still_odd('自動化時に'))
+
+    def test_rewrite_doubt_suffix_head(self):
+        import rewrite_doubt as D
+        got = D.doubts('自動家事に', {}, {'corrected': '自動化時に'})
+        self.assertEqual(got, [])
+        with _Env(CN_REWRITE_DOUBT_SUFFIX_HEAD='0'):
+            self.assertNotEqual(D.doubts('自動家事に', {}, {'corrected': '自動化時に'}), [])
 
 
 if __name__ == '__main__':

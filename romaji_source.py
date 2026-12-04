@@ -23,12 +23,34 @@ class KeyEvidence:
     visited:int
 
 
-@lru_cache(maxsize=_cache_size(2048))
+_NN_CARRY=[False]   # 今の source_keys の間だけ: ローマ字の読み方の型が nn の後の母音・y に n を1つ回す型か
+
+
+def _nn_carry():
+    """ローマ字の読み方の型（romaji_ime の設定・romaji_table.NN_MODE）が 'carry' か（2026-11-27 補正担当）。"""
+    try:
+        import romaji_table as _rt
+        return getattr(_rt.profile_table(),'nn','single')=='carry'
+    except Exception:
+        return False
+
+
 def _feed(pending,chunk,final=False):
+    return _feed_as(pending,chunk,final,_NN_CARRY[0])
+
+
+@lru_cache(maxsize=_cache_size(2048))
+def _feed_as(pending,chunk,final,carry):
     from halfwidth import ROMAJI_TO_KANA,_ROMAJI_KEYS
     pending+=chunk;out=[]
     while pending:
         ch=pending[0]
+        if carry and pending.startswith('nn'):
+            # nn の後の母音・y には n を1つ回す（romaji_table._feed と同じ）。次の字を待つ
+            if len(pending)==2 and not final:
+                break
+            if len(pending)>=3 and pending[2] in 'aiueoy':
+                out.append('ん');pending=pending[1:];continue
         if len(pending)==1 and ch.isalpha() and ch not in 'aiueon' and not final:
             break
         if len(pending)>1 and ch==pending[1] and ch.isalpha() and ch not in 'aiueon':
@@ -36,6 +58,12 @@ def _feed(pending,chunk,final=False):
         if not final and any(k.startswith(pending) and len(k)>len(pending) for k in _ROMAJI_KEYS):
             break
         key=next((k for k in _ROMAJI_KEYS if pending.startswith(k)),None)
+        if key is None and ch=="'":
+            # A lone apostrophe stays as typed, as romaji_to_kana and MS-IME leave it (2026-11-26: the one romaji
+            # table has n' since 11-26; nn' was ん then '). CN_ROMAJI_FEED_APOSTROPHE=0: as before
+            import os
+            if os.environ.get('CN_ROMAJI_FEED_APOSTROPHE')!='0':
+                out.append("'");pending=pending[1:];continue
         if key is None:return None
         out.append(ROMAJI_TO_KANA[key]);pending=pending[len(key):]
     return ''.join(out),pending
@@ -60,6 +88,7 @@ def source_keys(typed,reading,*,max_edits=3,state_limit=20000,input_limit=128,
     if any(not ('ぁ'<=c<='ゖ' or c in 'ーヴ') for c in reading):
         return KeyEvidence('not_applicable',False,-1,'',(),0)
     alphabet=tuple(sorted(set(''.join(ROMAJI_TO_KANA))))
+    _NN_CARRY[0]=_nn_carry()
     start=(0,0,'');best={start:0};previous={};heap=[(0,start)];visited=0
     def push(state,cost,parent,chunk,operation):
         if cost>max_edits or cost>=best.get(state,max_edits+1):return

@@ -314,7 +314,11 @@ def remember(app,surface,reading,since=None):
         # Every character must belong to this composition's actual mutations,
         # never an older identical spelling next to the insertion point.
         if not span[0]<=end-len(surface)<end<=span[1]:return False
-    if not doc.remember(end-len(surface),end,surface,reading):return False
+    if not doc.remember(end-len(surface),end,surface,reading):
+        # 同じ確定をキーつきで覚えてあった（知らせの道が先に届いた・CN_KEEP_KEYED_COMMIT）: 覚えた扱い（読みの対の記録は
+        # 今まで通り進める）。記録は変えていないので、解析の段取りは動かさない
+        from analysis_work import _keep_keyed_on
+        return _keep_keyed_on() and any(end-len(surface)<=x.start<x.end<=end and x.strokes for x in doc.occurrences)
     priority=getattr(app,'_priority_input_row',None)
     current=token(app)
     app._work_epoch=getattr(app,'_work_epoch',0)+1

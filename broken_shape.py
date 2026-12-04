@@ -39,6 +39,10 @@ _STRAY_SYMBOL = re.compile(r'(?<=[\u3041-\u3093])[=＝@＠#＃$＄%％^＾&＆*�
 
 
 
+_HEAD_SYMBOL = re.compile(r'(?:^|(?<=[。、！？!?]))[=＝@＠#＃$＄%％^＾&＆*＊+＋|｜~\\＼<>＜＞;；]'
+                          r'(?=[のはがをに][\u3041-\u30ff\u4e00-\u9fff々])')
+
+
 def _symbol_splits_word(text, a, b):
     """記号を抜くと、両側の字が1つの語になる（かなの語の中に割り込んだ記号）か。両側がそれぞれ語として成り立つ形
     （泳ぐ＝運動・休みあり＝週末: 記号で語をつなぐメモの書き方）は紫にしない（2026-11-14 補正担当・全体評価の方針 v1 の2）。
@@ -189,6 +193,21 @@ def _prefix_row(surface, pos):
         return False
 
 
+LONE_COMMON_RANK = 350
+
+
+def _very_common_one(surface):
+    """1拍の読みでも、ごく身近な漢字1字の名詞（座ってた｜子｜めっちゃ）。順位が LONE_COMMON_RANK 以下
+    （2026-11-29 補正担当・例文の正しい文）。CN_BROKEN_LONE_COMMON=0 で前のまま"""
+    if __import__('os').environ.get('CN_BROKEN_LONE_COMMON') == '0':
+        return False
+    try:
+        import ime_reconvert as R
+        return R._rank(surface) <= LONE_COMMON_RANK
+    except Exception:
+        return False
+
+
 def _long_noun_reading(surface):
     """漢字1字が、固有名詞・接尾でない名詞として2拍以上の読みを辞書に持つか（間＝あいだ）。"""
     if __import__('os').environ.get('CN_BROKEN_NO_HEAD') == '0':
@@ -276,6 +295,17 @@ def _kata_word_known(k):
         return False
 
 
+def _position_tail(w):
+    """位置・範囲の2字の名詞（oddness の位置の名簿・方角の字＋部）なら True"""
+    if len(w) == 2 and w[0] in '東西南北中' and w[1] == '部':
+        return True
+    try:
+        import oddness
+        return w in oddness._POSITION_TAIL2
+    except Exception:
+        return False
+
+
 def spans(text, tokens=None):
     """(start, end, 理由) の並び。text の位置。"""
     if tokens is None:
@@ -309,7 +339,10 @@ def spans(text, tokens=None):
                 out.append((p.start, t.end, '語の後ろに1字が混じっています'))
             if (p and p.pos == '助詞' and q and q.pos == '名詞' and len(q.surface) >= 2 and _kanji(q.surface[:1])
                     and (_kanji(q.surface) or (q.pos_sub or '').startswith('副詞可能'))
-                    and not _whole_word(t.surface + q.surface)):
+                    and not _whole_word(t.surface + q.surface)
+                    # 位置・範囲の2字の名詞（全体・周辺・東部）はどんな名詞の後ろにも付く閉じた類で、1字の名詞＋それ
+                    # （市全体・市東部）は正しい形（2026-11-28 補正担当・例文の正しい文）。CN_BROKEN_POSITION_TAIL=0 で前のまま
+                    and not (__import__('os').environ.get('CN_BROKEN_POSITION_TAIL') != '0' and _position_tail(q.surface))):
                 out.append((t.start, q.end, '語の前に1字が混じっています'))
             if (p and p.pos in ('助動詞', '動詞', '形容詞') and (q is None or q.pos == '助動詞' or q.pos == '記号')
                     and not ((p.infl_form or '') in ('基本形', '体言接続', '連体形') and q is not None and q.pos == '助動詞'
@@ -349,7 +382,7 @@ def spans(text, tokens=None):
                 # 連体の形の動詞・助動詞＋2拍以上の読みの1字の名詞＋副詞（している｜間｜少しも）は、名詞を修飾した句が
                 # 副詞に続く正しい形（2026-11-20 正しい文の見直し）。CN_BROKEN_LONE_ATTR_ADV=0 で前のまま
                 and not (p.pos in ('動詞', '助動詞') and (p.infl_form or '') in ('基本形', '体言接続', '連体形')
-                         and q.pos == '副詞' and _long_noun_reading(t.surface)
+                         and q.pos == '副詞' and (_long_noun_reading(t.surface) or _very_common_one(t.surface))
                          and __import__('os').environ.get('CN_BROKEN_LONE_ATTR_ADV') != '0')
                 # 漢字1字の代名詞（なんで｜俺｜こんな）は話し言葉で助詞を省いて置ける語で、浮いた1字ではない
                 # （2026-11-20 補正担当の例文の正しい文）。CN_BROKEN_LONE_PRONOUN=0 で前のまま
@@ -401,6 +434,15 @@ def spans(text, tokens=None):
                      or (p is not None and q.pos == '名詞' and p.pos == '名詞' and len(p.surface) >= 2
                          and _kanji(p.surface) and _unit_word(p.surface)
                          and all(x.pos in ('名詞', '接頭詞', '記号') for x in tokens)))):
+            _known_kata = True
+        # 表の身近な片仮名2字の名詞のすぐ後ろに漢字1字の名詞が付いて語が終わる（対象｜メモ｜欄｜を・英数字｜キー｜列｜へ）
+        # のは、外来語＋1字の複合語（メモ欄・キー列）の普通の書き方（2026-12-03 うにの誤判定タブ）。
+        # CN_KATA_ONE_KANJI_TAIL=0 で前のまま
+        if (not _known_kata and len(t.surface) == 2 and t.pos == '名詞' and getattr(t, 'has_reading', True)
+                and __import__('os').environ.get('CN_KATA_ONE_KANJI_TAIL') != '0' and _kata(t.surface)
+                and _kata_common(t.surface) and _unit_word(t.surface)
+                and q is not None and q.start == t.end and q.pos == '名詞' and len(q.surface) == 1 and _kanji(q.surface)
+                and (_r is None or (_r.start == q.end and _r.pos in ('助詞', '記号')))):
             _known_kata = True
         # 数の後ろの片仮名の助数詞（１万｜ドル）は数え方の語（2026-11-20 正しい文の見直し）。CN_KATA_COUNTER=0 で前のまま
         if (_kata(t.surface) and (t.pos_sub or '') == '接尾:助数詞' and p is not None
@@ -475,6 +517,9 @@ def spans(text, tokens=None):
                 and q.base_form == 'なる' and _hira_head(q.surface)):
             out.append((t.start, q.end, '名詞と動詞のつながりが変です'))
         if (t.pos == 'フィラー' and p and q and p.pos != '記号' and q.pos != '記号'
+                # 伸ばし棒の付いたフィラー（あー・えー）は話し言葉をそのまま書いた間で、1字の混じりではない
+                # （2026-12-03 うにの誤判定タブ）。CN_BROKEN_FILLER_LONG=0 で前のまま
+                and not ('ー' in t.surface and __import__('os').environ.get('CN_BROKEN_FILLER_LONG') != '0')
                 # 連体詞でもある語（あの・その）が名詞の前に在るなら、名詞に掛かる連体詞（あの｜ペン）。
                 # （2026-11-20 正しい文の見直し）。CN_BROKEN_FILLER_ADNOMINAL=0 で前のまま
                 and not (q.pos == '名詞' and __import__('os').environ.get('CN_BROKEN_FILLER_ADNOMINAL') != '0'
@@ -482,7 +527,8 @@ def spans(text, tokens=None):
                 # 副助詞でもある語（なんか）が助詞の後ろに在るなら、取り立ての副助詞（私に｜なんか｜目もくれない）。
                 # （2026-11-20 正しい文の見直し）。CN_BROKEN_FILLER_PARTICLE=0 で前のまま
                 and not (p.pos == '助詞' and __import__('os').environ.get('CN_BROKEN_FILLER_PARTICLE') != '0'
-                         and _particle_word(t.surface))):
+                         and _particle_word(t.surface))
+                and not _filler_missplit(p, t)):
             out.append((t.start, q.end, '文の途中に1字が混じっています'))
         if (t.pos == '助詞' and sub == '終助詞' and p and q
                 and ((p.pos in ('動詞', '形容詞') and '連用' in (p.infl_form or '')) or _kata(p.surface))
@@ -508,11 +554,25 @@ def spans(text, tokens=None):
             if k0 >= 0 and k0 + len(mt.group()) < mt.start():
                 continue
         out.append((mt.start(), mt.end(), '文の途中に記号が混じっています'))
+    # 文の頭（行の頭・句読点の後ろ）の記号に、すぐ助詞が付く所（。＝の向き: かなのキーの ほ を Shift と一緒に押した跡）。
+    # 記号そのものを話す書き方（＆という記号・＝は等号）は除く。2026-11-29 補正担当・うにのタイピング検査（正しい文
+    # 8000 行で当たり0）。CN_STRAY_SYMBOL_HEAD=0 で見ない
+    if __import__('os').environ.get('CN_STRAY_SYMBOL_HEAD') != '0':
+        for mt in _HEAD_SYMBOL.finditer(text):
+            rest = text[mt.end():]
+            if rest.startswith(('という', 'とは', 'って')) or '記号' in rest[:6] or rest[:1] in 'とも':
+                continue
+            if not any(mt.start() < y[1] and y[0] < mt.end() for y in out):
+                out.append((mt.start(), mt.end(), '文の頭に記号が混じっています'))
     # 助詞・記号のすぐ後ろの漢字で始まる名詞が、助詞を挟まず自立の動詞に続き（課題に｜手取り｜掛かる）、名詞の読みの頭の
     # 1打（て）が前後のキーの隣で、それを抜けば説明の付く所は、隣のキーを一緒に押した1字の足しの見込み（正しい文765行で
     # 0件・2026-11-17 うにの未解決タブ）。CN_BROKEN_HEAD_DROP_VERB=0 で前のまま
     if __import__('os').environ.get('CN_BROKEN_HEAD_DROP_VERB') != '0':
-        out += [x for x in _head_drop_spots(tokens) if not any(x[0] < y[1] and y[0] < x[1] for y in out)]
+        out += [x for x in _head_drop_spots(tokens) if not any(x[0] < y[1] and y[0] < x[1] for y in out)
+                # 頭の1打を抜いた読みの表記に替えても行が軽くならない所（人里離れ・本気出せ: を を省いた正しい文）は、
+                # 抜いた形の説明が付かないので紫にしない（2026-11-28 補正担当・例文の正しい文）。
+                # CN_HEAD_DROP_EXPLAINED=0 で前のまま
+                and (__import__('os').environ.get('CN_HEAD_DROP_EXPLAINED') == '0' or _head_drop_lighter(text, tokens, x[0]))]
     seen, uniq = set(), []
     for a, b, why in out:
         if (a, b) not in seen and a < b:
@@ -606,6 +666,29 @@ def _head_drop(done, tokens, s, e):
 
 
 READING_DROP_GAIN = 2000
+
+
+def _head_drop_lighter(done, tokens, s):
+    """s で始まる名詞の読みの頭の1打を抜いた読みの表記（同梱の読みの表・かなのまま）のどれかで、行の費用が元より
+    軽くなれば True。調べられない時も True（前のまま紫）"""
+    try:
+        import morphology
+        import last_keystroke as L
+    except Exception:
+        return True
+    x = [t for t in tokens if t.start == s]
+    if not x or x[0].pos != '名詞':
+        return True
+    x = x[0]
+    r2 = _reading_of(x)[1:]
+    base = morphology.path_cost(done)
+    if base is None or not r2:
+        return True
+    for f in dict.fromkeys([f for f, _c in L._seed_surfaces(r2)][:8] + [r2]):
+        cost = morphology.path_cost(done[:x.start] + f + done[x.end:])
+        if cost is not None and cost < base:
+            return True
+    return False
 
 
 def _reading_drop(done, tokens, s, e):
@@ -792,6 +875,24 @@ def repair_line(line, result, decided=(), input_method='kana'):
         out['face_doubt_spans'] = sorted(set(tuple(x[:2]) for x in (result.get('face_doubt_spans') or ()))
                                          | {(a, b) for a, b, _ in merged})
     return out
+
+
+def _filler_missplit(p, t):
+    """解析が 漢字の名詞の送り仮名＋助詞 を フィラー に切った形（考｜えと｜まったく: 考え＋と）か。前の漢字の語に
+    フィラーの頭の1字を付けると1語の名詞になり、残りが1字の助詞なら、語の切り違いで文は正しい（2026-11-27 補正担当、
+    例文 Tatoeba の正しい文 私たちの考えとまったく に紫）。CN_BROKEN_FILLER_MISSPLIT=0 で前のまま"""
+    import os
+    if os.environ.get('CN_BROKEN_FILLER_MISSPLIT') == '0':
+        return False
+    if (p is None or p.pos != '名詞' or not p.surface or not _kanji(p.surface[-1:]) or p.end != t.start
+            or len(t.surface) != 2 or t.surface[1] not in 'とがをにでもは'):
+        return False
+    try:
+        from morphology import tokenize
+        joined = list(tokenize(p.surface + t.surface[0]))
+    except Exception:
+        return False
+    return len(joined) == 1 and joined[0].pos == '名詞' and bool(joined[0].has_reading)
 
 
 def _unit_word(face):

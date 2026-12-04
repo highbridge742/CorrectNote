@@ -39,6 +39,9 @@ def fake_app():
     ed = FakeText()
     app = NS(editor=ed, result_view=object(), _dropdown=None, _f2_cycle=None, _f2_focus_target=None,
              session=NS(active=0), _async_request=('line',), _async_background_request=None,
+             # 子は起きている（2026-11-30: 子が閉じている時は待たない形で開く・tests_dropdown_wake_async_20261130。ここの
+             # 「子が空いている」は起きていて頼みが無い子）
+             _correction_worker=NS(closed=False, process=NS(is_alive=lambda: True)),
              root=NS(focus_get=lambda: ed, after=lambda ms, fn: 'job', after_cancel=lambda job: None))
     return app, ed
 
@@ -53,7 +56,8 @@ class Logic(unittest.TestCase):
         self.assertEqual(app._f5_wait['presses'], 2)
         f5_async.cancel(app)
         app._async_request = None
-        self.assertFalse(f5_async.defer(app, ev))                      # 子が空いている: 今までどおりその場で
+        with mock.patch.dict(os.environ, {'CN_DROPDOWN_IDLE_ASYNC': '0'}):   # 11-30 04:04Z から空いている子も待たない形（前の形で見る）
+            self.assertFalse(f5_async.defer(app, ev))                  # 子が空いている: 今までどおりその場で
         app._async_request = ('line',)
         app._dropdown = object()
         self.assertFalse(f5_async.defer(app, ev))                      # 遡りの途中は今までどおり
@@ -117,6 +121,10 @@ class Logic(unittest.TestCase):
         self.assertFalse(f5_async.hold(app))
         self.assertFalse(f5_async.pending(app))
 
+    # 前の形（人が押した F5・右クリックは子の本体の行を取り消して先にする）の試験。2026-11-28 の取りまとめの決まり
+    # 「一覧を開く時に、子が本体の行を解いていたら、取り消さない」（CN_DROPDOWN_ASK_NO_SUPERSEDE）で既定は取り消さない形に
+    # なったので、前の形のスイッチ（=0）で回す。新しい形は tests_dropdown_no_supersede_20261128
+    @mock.patch.dict(os.environ, {'CN_DROPDOWN_ASK_NO_SUPERSEDE': '0'})
     def test_preempt_cancels_the_row_and_the_hold_always_comes_off(self):
         # 人が今押した F5 を先に: 子が解いている本体の行を取り消して頼みを出す。取り消した行の答えは待たない
         # （_async_request を外す）ので、F5 の答え・待ちの外れのあと、解析はその行をもう一度頼む
@@ -148,6 +156,10 @@ class Logic(unittest.TestCase):
                 self.assertTrue(f5_async.defer(app2, NS(widget=ed2)))
             self.assertEqual(len(cancelled), 1)                            # 取り消さない形（子の合間を待つ）
 
+    # 前の形（人が押した F5・右クリックは子の本体の行を取り消して先にする）の試験。2026-11-28 の取りまとめの決まり
+    # 「一覧を開く時に、子が本体の行を解いていたら、取り消さない」（CN_DROPDOWN_ASK_NO_SUPERSEDE）で既定は取り消さない形に
+    # なったので、前の形のスイッチ（=0）で回す。新しい形は tests_dropdown_no_supersede_20261128
+    @mock.patch.dict(os.environ, {'CN_DROPDOWN_ASK_NO_SUPERSEDE': '0'})
     def test_right_click_defers_and_replays_the_opener(self):
         app, ed = fake_app()
         opened = []
@@ -160,7 +172,8 @@ class Logic(unittest.TestCase):
             self.assertEqual(f5_async._attempt(app, app._f5_wait), 'done')
         self.assertEqual(opened, [1])                                       # 一覧を開く関数をそのまま呼び直す
         app._async_request = None
-        self.assertFalse(f5_async.defer_action(app, ed, lambda: None))     # 子が空いている: その場で
+        with mock.patch.dict(os.environ, {'CN_DROPDOWN_IDLE_ASYNC': '0'}):   # 11-30 04:04Z から空いている子も待たない形（前の形で見る）
+            self.assertFalse(f5_async.defer_action(app, ed, lambda: None)) # 子が空いている: その場で
         app._async_request = ('line',)
         with mock.patch.dict(os.environ, {'CN_RIGHT_CLICK_ASYNC': '0'}):
             self.assertFalse(f5_async.defer_action(app, ed, lambda: None))
@@ -188,7 +201,8 @@ class Logic(unittest.TestCase):
         with mock.patch.dict(os.environ, {'CN_QUICK_F2_ASYNC': '0'}):
             self.assertFalse(f5_async.defer_quick(app, NS(widget=quick)))
         app._async_request = None
-        self.assertFalse(f5_async.defer_quick(app, NS(widget=quick)))         # 子が空いている: その場で
+        with mock.patch.dict(os.environ, {'CN_DROPDOWN_IDLE_ASYNC': '0'}):   # 11-30 04:04Z から空いている子も待たない形（前の形で見る）
+            self.assertFalse(f5_async.defer_quick(app, NS(widget=quick)))     # 子が空いている: その場で
 
     def test_replays_the_presses_from_a_fresh_state(self):
         app, ed = fake_app()
@@ -233,7 +247,17 @@ def main():
         a = app.CorrectNoteApp(root)
         root.geometry('1300x900+40+40')
         ed = a.editor
-        root.focus_get = lambda: ed
+        # 見えない机では窓が前に出ず、本物の focus_get は None になるので、焦点の在りかを作り物で返す。
+        # 一覧（F5 で開いて焦点を取る一覧）が開いている間は、本物と同じに一覧の箱を返す（2026-11-26 直した。
+        # 前は いつも ed を返していたので、解析の答えで行を描き直す道（_refresh_typed_row の had_focus）が
+        # 「本文に焦点があった」と見て ed.focus_set() し、一覧の <FocusOut> で一覧が閉じた＝20回中12回の落ち。
+        # 本物の画面では焦点は一覧にあり、この描き直しは焦点を戻さない）
+        def focus_now():
+            parts = getattr(a, '_dropdown_parts', None) or {}
+            if getattr(a, '_dropdown', None) is not None and parts.get('lb') is not None and not parts.get('passive'):
+                return parts['lb']
+            return ed
+        root.focus_get = focus_now
         end = time.monotonic() + 150
         while time.monotonic() < end and getattr(a, '_analyze_pos', 0) < 25:
             pump(0.5)

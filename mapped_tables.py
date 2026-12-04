@@ -26,6 +26,8 @@ import os
 import pickle
 from array import array
 
+import safe_pickle
+
 ENV = 'CN_TABLE_MMAP'
 _MAGIC = b'CNMAPPED2\n'   # 2: 同じ物を1つに写す（11-13）
 # これより小さい str・array は見出しの中にそのまま入れる
@@ -242,8 +244,12 @@ class _Reader(pickle.Unpickler):
         raise pickle.UnpicklingError('unknown mapped part')
 
     def find_class(self, module, name):
-        # 控えに書くのは compact_tables の物と組み込みの入れ物だけ
-        if module in ('compact_tables', 'builtins', 'array', '_codecs', 'copyreg', 'collections'):
+        # 控えに書くのは compact_tables の物と組み込みの入れ物だけ。builtins も丸ごとではなく入れ物の型だけ
+        # （safe_pickle.TABLES・2026-11-27。CN_SAFE_PICKLE=0 で前のモジュール単位の形）
+        if safe_pickle.enabled():
+            if (module, name) in safe_pickle.TABLES:
+                return super().find_class(module, name)
+        elif module in ('compact_tables', 'builtins', 'array', '_codecs', 'copyreg', 'collections'):
             return super().find_class(module, name)
         raise pickle.UnpicklingError('not a table: %s.%s' % (module, name))
 

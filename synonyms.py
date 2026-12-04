@@ -140,12 +140,12 @@ def _table_stamp(path):
 def _load_compact(path):
     try:
         import compact_tables
-        import pickle
+        import safe_pickle
         cache = _compact_cache_path()
         if not compact_tables.enabled() or not cache or not os.path.exists(cache):
             return None
         with gzip.open(cache, 'rb') as f:
-            stamp, state = pickle.load(f)
+            stamp, state = safe_pickle.load(f)   # 読んでよい種類だけ（2026-11-27）
         if stamp != _table_stamp(path):
             return None
         table = Table.__new__(Table)

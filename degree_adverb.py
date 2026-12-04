@@ -57,6 +57,16 @@ def _adverb_end(toks, i, words):
     return None
 
 
+def _time_sense(word):
+    """程度の副詞が、分類語彙表で時間（3.16）の類にも在る（ずっと・もう）。"""
+    try:
+        import semantic_class
+        joined = semantic_class._class_words().get('相', {}).get(word, '') or ''
+    except Exception:
+        return False
+    return any(c.startswith('3.16') for c in joined.split('|') if c)
+
+
 def _quantity_like(tok, feeling=True):
     """時・場所・量の名詞（程度の副詞が普通にかかる: ちょっと前・かなり昔・少し水）。feeling=False なら気持ちの名詞は数えない。"""
     if tok.pos_sub in ('副詞可能', '数', '接尾', '代名詞', '固有名詞', '非自立'):
@@ -142,6 +152,11 @@ def propose(text, dict_index):
         is_noun = t.pos == '名詞' and t.pos_sub == '一般'
         is_renyou = t.pos == '動詞' and (getattr(t, 'infl_form', '') or '').startswith('連用')
         if not (is_noun or is_renyou):
+            continue
+        # 時の副詞の意味も持つ語（ずっと・もう・更に: 分類語彙表 3.16 時間）は名詞にもかかる（ずっと友人です・もう大人だ）。
+        # 2026-11-28 補正担当。CN_DEGREE_TIME_SENSE=0 で前のまま
+        if is_noun and _time_sense(''.join(x.surface for x in toks[i:k])) \
+                and __import__('os').environ.get('CN_DEGREE_TIME_SENSE') != '0':
             continue
         # 気持ちの名詞は程度の副詞を受ける（とても不満）が、同じ読みの形容詞が在る語（思い／重い）は形容詞の打ち違いとして
         # 見る（とても思い→とても重い）。2026-11-14 補正担当。CN_DEGREE_FEELING_FACE=0 で前のまま

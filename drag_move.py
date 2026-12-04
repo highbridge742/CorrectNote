@@ -39,6 +39,7 @@ AUTOSCROLL_MS_MAX = 500
 
 
 def autoscroll_on(environ=None):
+    """ドラッグで移す間、欄の上端・下端の帯でその向きへ送り続けるか（CN_DRAG_AUTOSCROLL=0 で前の形）。"""
     environ = os.environ if environ is None else environ
     return environ.get('CN_DRAG_AUTOSCROLL') != '0'
 

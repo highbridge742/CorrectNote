@@ -60,7 +60,7 @@ class DebugTimingsTests(unittest.TestCase):
             # 2026-11-16: タブの名前の下限・タイトルと目次の字の大きさも、待ちではない（上限は持ち主の _MAX）
             if not key.startswith(('tab_wheel', 'copy_', 'find_', 'quote_', 'backup_', 'respell_',
                                    'tab_name_', 'title_', 'toc_', 'long_press', 'ruler_', 'end_rule_', 'overview_', 'drag_edge',
-                                   'drag_scroll_', 'hover_near_', 'reinput_')) \
+                                   'drag_scroll_', 'hover_near_', 'reinput_', 'typing_')) \
                     and key not in ('ime_quiet', 'key_quiet', 'quick_quiet'):    # 待ち以外（ホイール・表示）
                 # 待ちの上限は今の既定
                 self.assertEqual(debug_menu.maximum(key, a), debug_menu.default(key, a), key)
@@ -318,13 +318,19 @@ class DebugTimingsTests(unittest.TestCase):
             # 2026-11-20 うにさん「ルーラーが見えにくい」「最終行の下の二重罫線も見えにくい」: 線の太さ・間
             'ルーラーの線の太さ', '最終行の下の二重罫線：線の太さ', '最終行の下の二重罫線：2本の間',
             # 2026-11-20 うにさん「縮小時に、ブックマークがある行は、一回り大きく」
-            '俯瞰でブックマークのある行の字の大きさ'])
-        self.assertEqual(len(debug_menu.ITEMS), 36)    # 2026-11-23: +1 再入力変換の範囲の大きさ / 2026-11-23: +1 オンマウスの範囲の行数 / 2026-11-20: +2 ドラッグの端で送る帯・間隔 / 2026-11-10: 候補を補正に通す回数の上限・2026-11-16: +3・2026-11-18: +1 長押し
+            '俯瞰でブックマークのある行の字の大きさ',
+            # 23:33Z うにさんの指定（2026-11-24「以下をパラメータに出して」）: タイピング検査の3つ
+            'タイピング検査：制限時間（かな1字あたり）', 'タイピング検査：決定の後、入力文を出すまでの待ち',
+            'タイピング検査：次の文が出た時の「どうぞ」の絵の長さ',
+            'タイピング検査：決定の後、スコアを足すまでの待ち',
+            'タイピング検査：入力文を出してから次の例題までの時間'])
+        self.assertEqual(len(debug_menu.ITEMS), 41)    # 11-29 03:45Z うにさんの指定: +2 タイピング検査（スコアを足すまで・次の例題まで）    # 23:33Z うにさんの指定: +3 タイピング検査    # 2026-11-23: +1 再入力変換の範囲の大きさ / 2026-11-23: +1 オンマウスの範囲の行数 / 2026-11-20: +2 ドラッグの端で送る帯・間隔 / 2026-11-10: 候補を補正に通す回数の上限・2026-11-16: +3・2026-11-18: +1 長押し
         self.assertEqual(debug_menu.SECTIONS, (('ime_quiet', '【解析】'), ('tab_wheel_step', '【タブ移動】'),
                                                ('copy_emphasis', '【表示】'), ('backup_keep', '【保存】'),
                                                ('respell_attempts', '【紫の所の読み直し】'),
                                                ('tab_name_min', '【タブの名前】'), ('title_size', '【タイトルと目次】'),
-                                               ('long_press', '【マウス】'), ('ruler_width', '【線】')))
+                                               ('long_press', '【マウス】'), ('ruler_width', '【線】'),
+                                               ('typing_per_kana', '【タイピング検査】')))   # 23:33Z うにさんの指定
 
     def test_removed_items_ignore_old_saved_values(self):
         with open(self.path, 'w', encoding='utf-8') as f:
@@ -375,7 +381,7 @@ class DebugWindowTkTests(unittest.TestCase):
         self.settle()
         self.assertEqual(dlg.title(), 'デバッグメニュー')
         self.assertIs(self.a.open_debug_menu(), dlg)   # 2つ目は開かない
-        self.assertEqual(len(dlg._debug_rows), 36)    # +1 re-input range size (2026-11-23); +1 hover rows near the cursor (2026-11-23); +2 drag autoscroll band / interval (2026-11-20); +1 drag edge (2026-11-20);    # +1 overview bookmark size (2026-11-20);    # +3 ruler / end rule (2026-11-20);    # +1 long press (2026-11-18); tab_wheel_release was removed (2026-10-19); 5 display rows, 2 backup rows (2026-10-23); +3 tab name / title / TOC sizes (2026-11-16)
+        self.assertEqual(len(dlg._debug_rows), 41)    # +2 タイピング検査の決定後の時間（11-29 03:45Z うにさんの指定）; +3 タイピング検査（23:33Z うにさんの指定）; +1 re-input range size (2026-11-23); +1 hover rows near the cursor (2026-11-23); +2 drag autoscroll band / interval (2026-11-20); +1 drag edge (2026-11-20);    # +1 overview bookmark size (2026-11-20);    # +3 ruler / end rule (2026-11-20);    # +1 long press (2026-11-18); tab_wheel_release was removed (2026-10-19); 5 display rows, 2 backup rows (2026-10-23); +3 tab name / title / TOC sizes (2026-11-16)
         self.assertNotIn('tab_wheel_release', dlg._debug_rows)
         # 【タブ移動】の並びと既定（2026-10-19 うにさん: 同じ向き 50・逆向き 30。2026-10-20 に同じ向き 65、2026-10-25 に 80）
         self.assertEqual([(k, dlg._debug_rows[k]['number'].get()) for k in

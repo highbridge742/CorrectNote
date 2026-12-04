@@ -114,6 +114,13 @@ def _to_kana(romaji):
     out = []
     i = 0
     n = len(s)
+    # 2026-11-27: ローマ字の読み方の型（romaji_ime の設定）が nn の後の母音・y に n を1つ回す型なら、そのとおりに読む
+    # （romaji_table.NN_MODE・今はどの型も 'single' なので答えは変わらない）
+    try:
+        import romaji_table as _rt
+        _carry = getattr(_rt.profile_table(), 'nn', 'single') == 'carry'
+    except Exception:
+        _carry = False
     while i < n:
         ch = s[i]
         if ch in ' \t\n':
@@ -122,6 +129,10 @@ def _to_kana(romaji):
             continue
         if i + 1 < n and ch == s[i + 1] and ch.isalpha() and ch not in 'aiueon':
             out.append('っ')
+            i += 1
+            continue
+        if _carry and s.startswith('nn', i) and i + 2 < n and s[i + 2] in 'aiueoy':
+            out.append('ん')
             i += 1
             continue
         for k in lens:

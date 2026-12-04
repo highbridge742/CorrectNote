@@ -16,6 +16,7 @@ Tk はメッセージを受けた窓で操作を決めるので、Text の bind�
 
 どれかが失敗したら False を返す。呼び手（Paper）は行ごとに貼る形のまま動く。
 """
+from quiet_errors import note as _quiet   # 黙って捨てるエラーを数える（第3章の5・CN_QUIET_ERRORS）
 import sys
 
 GWL_STYLE = -16
@@ -103,6 +104,8 @@ def _load():
             _fields_ = [('cbSize', wt.UINT), ('dwFlags', wt.DWORD), ('dwID', wt.DWORD), ('hwndTarget', wt.HWND),
                         ('x', ctypes.c_short), ('y', ctypes.c_short), ('dwInstanceID', wt.DWORD),
                         ('dwSequenceID', wt.DWORD), ('ullArguments', ctypes.c_ulonglong), ('cbExtraArgs', wt.UINT)]
+        global _GESTUREINFO
+        _GESTUREINFO = GESTUREINFO       # GetGestureInfo の argtypes の型（本文の欄の手続きも同じ型で読む・2026-12-02）
         try:
             user32.GetGestureInfo.restype = wt.BOOL
             user32.GetGestureInfo.argtypes = (ctypes.c_void_p, ctypes.POINTER(GESTUREINFO))
@@ -121,6 +124,7 @@ def _load():
                 return False
             if info.dwID == GID_BEGIN:
                 pans.pop(hwnd, None)
+                finger_down()
                 return False                     # 始まりは既定の手続きへ（ほかのジェスチャーも決まる）
             if info.dwID == GID_END:
                 pans.pop(hwnd, None)
@@ -142,6 +146,14 @@ def _load():
 
         def forward(hwnd, msg, wparam, lparam, uid, target):
             # ★ Tk を呼ばない
+            if msg == WM_POINTERDOWN:
+                finger_down()
+            if msg in (WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP) and back_touch_enabled():
+                try:
+                    if forward_touch(user32, target, msg, wparam, lparam):
+                        return 0
+                except Exception:
+                    _quiet('paper_window._load.forward#1')
             if msg in MOUSE_MESSAGES:
                 user32.PostMessageW(target, msg, wparam, lparam)
                 return 0
@@ -150,7 +162,7 @@ def _load():
                     if pan(hwnd, lparam, target):
                         return 0                 # 受けた（閉じた）パンは既定の手続きへ渡さない
                 except Exception:
-                    pass
+                    _quiet('paper_window._load.forward#2')
             if msg == WM_NCDESTROY:
                 comctl.RemoveWindowSubclass(hwnd, _proc, SUBCLASS_ID)
             return comctl.DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -201,7 +213,7 @@ def stop_showing_through(text_hwnd):
             user32.SetWindowLongPtrW(text_hwnd, GWL_EXSTYLE, style & ~WS_EX_LAYERED)
         repaint(text_hwnd)
     except Exception:
-        pass
+        _quiet('paper_window.stop_showing_through#1')
 
 
 def attach_back(back_hwnd, text_hwnd):
@@ -229,7 +241,7 @@ def detach_back(back_hwnd):
     try:
         comctl.RemoveWindowSubclass(back_hwnd, _proc, SUBCLASS_ID)
     except Exception:
-        pass
+        _quiet('paper_window.detach_back#1')
 
 
 def repaint(hwnd):
@@ -240,7 +252,7 @@ def repaint(hwnd):
     try:
         api[1].RedrawWindow(hwnd, None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW)
     except Exception:
-        pass
+        _quiet('paper_window.repaint#1')
 
 
 # --- 本文の欄そのもののタッチ（2026-11-16 うにさん「1本指ドラッグでスクロールにならず、範囲選択になりました」） ----
@@ -263,6 +275,47 @@ _touch_state = {}               # 本文の欄の窓 → dict(y, rem, gesture, d
 # 立って語を選び、選んだ範囲の中に指を置くと掴み（'armed'）になっていた。Tk の束縛（drag_move・mouse_words）が
 # 押しの出どころを聞けるように残す。CN_TOUCH_NO_DRAG=0 で前の形（聞かれても「指ではない」と答える）
 _press_touch = {}
+
+
+# 後ろの Canvas が受けたタッチのなぞり（2026-11-24 うにさん「タッチモニター1本指でスクロールできない」「分割モードのメモ欄は
+# できた。補正欄と統合モードでできない。装飾の対応」）。装飾（背景の絵）のある欄は地を透かしているので、地の画素の指は
+# OS が後ろの Canvas へ渡す。Canvas は受けたマウスの知らせを本文の欄へ PostMessage で送り直していたが、送り直した知らせ
+# には「タッチから来た」の印（GetMessageExtraInfo）が付かないので、本文の欄の手続き（attach_text_touch）はマウスの
+# ドラッグと見て、なぞりがスクロールにならず選択になっていた（装飾の無い分割のメモ欄は、指が本文の欄へ直に届くので効いた）。
+# Canvas の手続きで印を見て、本文の欄の手続きと同じ決まり（touch_step・同じ状態）でなぞりをホイールにして送る。押しと離し
+# （タップ）は今までどおり本文の欄へ送り、押しが指から来たことは press_is_touch に残す。CN_TOUCH_SCROLL=0 で前の形
+_forwarded_touch = {}
+
+
+def back_touch_enabled(environ=None):
+    import os
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_TOUCH_SCROLL') != '0'
+
+
+def forward_touch(user32, target, msg, wparam, lparam, extra=None):
+    """後ろの Canvas が受けた左ボタン・動きの知らせが指から来ていたら、本文の欄（target）の状態でなぞりを扱う。扱ったら
+    True（呼び手は既定の送り直しをしない）。指でなければ False。★ Tk を呼ばない（窓の手続きの中）。"""
+    if extra is None:
+        extra = user32.GetMessageExtraInfo()
+    if (int(extra) & 0xFFFFFF80) != (MI_WP_SIGNATURE | 0x80):
+        return False                    # マウス・ペンは今までどおり（印の 0x80 がタッチ）
+    import ctypes
+    target = int(target)
+    state = _touch_state.setdefault(target, {})
+    y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+    x = ctypes.c_short(lparam & 0xFFFF).value
+    delta, keep = touch_step_guarded(state, msg, y, True)
+    if delta:
+        sx, sy = wheel_screen_xy(user32, target, x, y)
+        delta = max(-32768, min(32767, int(delta)))
+        user32.PostMessageW(target, WM_MOUSEWHEEL, (delta & 0xFFFF) << 16, ((sy & 0xFFFF) << 16) | (sx & 0xFFFF))
+    if msg == WM_LBUTTONDOWN and keep:
+        _forwarded_touch[target] = True
+        _press_touch[target] = True
+    if keep:
+        user32.PostMessageW(target, msg, wparam, lparam)
+    return True
 
 
 def text_touch_enabled(environ=None):
@@ -303,8 +356,52 @@ def wheel_screen_xy(user32, hwnd, x, y, environ=None):
         if user32.ClientToScreen(wt.HWND(hwnd), ctypes.byref(pt)):
             return pt.x, pt.y
     except Exception:
-        pass
+        _quiet('paper_window.wheel_screen_xy#1')
     return x, y
+
+
+# 指を離した後の惰性（2026-11-30・touch_inertia・CN_TOUCH_INERTIA）: なぞりの間、指の縦の動きを時刻と一緒に控え、離した時に
+# state['released'] = (時刻, [(時刻, 縦の動き px), ...]) を残す。Tk の側（touch_inertia）が受け取って速さを求める。★ Tk を呼ばない
+import time as _time
+_now = _time.monotonic
+SAMPLE_KEEP_S = 0.15
+WM_GESTURE_END = -1
+
+
+def _sample(state, dy):
+    now = _now()
+    samples = [s for s in state.get('samples', ()) if now - s[0] <= SAMPLE_KEEP_S]
+    samples.append((now, dy))
+    state['samples'] = samples
+
+
+def _released(state):
+    samples = list(state.get('samples', ()))
+    state.clear()
+    if samples:
+        state['released'] = (_now(), samples)
+
+
+def touch_active_state(state):
+    return bool(state.get('down') or state.get('gesture'))
+
+
+def touch_active(hwnd):
+    """本文の欄の窓 hwnd を、いま指でなぞっているか。"""
+    return touch_active_state(_touch_state.get(int(hwnd), {}))
+
+
+def take_release(hwnd):
+    """指を離した時に残した (時刻, 動き) を受け取る（1回だけ）。無ければ None。"""
+    return _touch_state.get(int(hwnd), {}).pop('released', None)
+
+
+def gesture_end(state):
+    """パンのジェスチャーが終わった（GID_END）。"""
+    if state.get('gesture'):
+        _released(state)
+    else:
+        state.pop('gesture', None)
 
 
 def touch_step(state, msg, y, touch, gesture_y=None):
@@ -313,8 +410,10 @@ def touch_step(state, msg, y, touch, gesture_y=None):
       gesture_y: パンのジェスチャーの指の y（パンの知らせの時だけ）。"""
     if gesture_y is not None:
         if not state.get('gesture'):
-            state.update(gesture=True, y=gesture_y, rem=0.0)
+            state.pop('released', None)
+            state.update(gesture=True, y=gesture_y, rem=0.0, samples=[])
             return 0, False
+        _sample(state, gesture_y - state['y'])
         delta, state['rem'] = pan_wheel(state['y'], gesture_y, state.get('rem', 0.0))
         state['y'] = gesture_y
         return delta, False
@@ -329,13 +428,79 @@ def touch_step(state, msg, y, touch, gesture_y=None):
             return 0, True
         if state.get('gesture'):
             return 0, False              # パンが送っている。選択を広げない
+        _sample(state, y - state.get('y', y))
         delta, state['rem'] = pan_wheel(state.get('y', y), y, state.get('rem', 0.0))
         state['y'] = y
         return delta, False
     if msg == WM_LBUTTONUP:
-        state.clear()
+        if state.get('down') and not state.get('gesture'):
+            _released(state)
+        else:
+            state.clear()
         return 0, True
     return 0, True
+
+
+# 惰性の途中で指が触れたら止める（2026-12-02 05:00Z うにさん「タッチスクリーンで指でスクロール中に、再度タッチしたら
+# スクロールをとめる」・CN_TOUCH_STOP_ON_DOWN・試験 tests_touch_stop_on_down_20261202）。本物の指の左の押し（WM_LBUTTONDOWN）は
+# 触れた時には来ない（タップか長押しかが決まるまで OS が待つ・なぞりになれば来ない）ので、Tk の <ButtonPress-1> で止める形
+# （R-20261130-19）では止まらなかった。指が触れた最初の知らせ（WM_POINTERDOWN・GID_BEGIN）を窓の手続きで数え、惰性
+# （scroll_inertia）が1コマごとに数を見て、変わっていたら止める。指の惰性（fling）を止めたタップはクリックにしない。
+# ★ ここの関数は窓の手続きから呼ぶ（Tk を呼ばない）。
+WM_POINTERDOWN = 0x0246
+STOP_TAP_SAME_TOUCH_S = 0.3      # 同じ指の POINTERDOWN と GID_BEGIN の間合い（止めたタップの印を消さない）
+_GESTUREINFO = None
+_finger = [0]
+_flinging = [False]
+_stop_tap = {}
+
+
+def stop_on_down_enabled(environ=None):
+    import os
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_TOUCH_STOP_ON_DOWN') != '0'
+
+
+def finger_downs():
+    """指が触れた回数（惰性が始めた時の数と比べる）。"""
+    return _finger[0]
+
+
+def set_flinging(on):
+    """指を離した後の惰性が流れているか（scroll_inertia が知らせる）。"""
+    _flinging[0] = bool(on)
+
+
+def finger_down():
+    """指（タッチ・ペン）が画面に触れた最初の知らせ（WM_POINTERDOWN・GID_BEGIN）。"""
+    if not stop_on_down_enabled():
+        return
+    _finger[0] += 1
+    now = _now()
+    if _flinging[0]:
+        _stop_tap['at'] = now
+    elif 'at' in _stop_tap and now - _stop_tap['at'] > STOP_TAP_SAME_TOUCH_S:
+        _stop_tap.clear()                # 別の指（新しいタップ）: 前の止めたタップの印は使わずに捨てる
+
+
+def touch_step_guarded(state, msg, y, touch):
+    """touch_step に、惰性を止めたタップをクリックにしない決まりを足したもの（戻りは touch_step と同じ）。
+    止めた後になぞれば、指でそのままスクロールが続く（touch_step の扱いのまま・Tk へ渡さないだけ）。"""
+    was = state.get('stop_tap')
+    delta, keep = touch_step(state, msg, y, touch)
+    if not touch or not stop_on_down_enabled():
+        return delta, keep
+    if msg == WM_LBUTTONDOWN:
+        if _stop_tap.pop('at', None) is not None:
+            state['stop_tap'] = True
+            keep = False
+    elif msg == WM_LBUTTONUP:
+        if was:
+            state.pop('stop_tap', None)
+            keep = False
+    elif msg == WM_MOUSEMOVE and state.get('stop_tap'):
+        keep = False
+    return delta, keep
 
 
 def _touch_api():
@@ -367,14 +532,23 @@ def _touch_api():
         # ★ Tk を呼ばない（窓の手続きの中）
         try:
             state = _touch_state.setdefault(int(hwnd), {})
-            if msg == WM_GESTURE:
-                info = GESTUREINFO()
-                info.cbSize = ctypes.sizeof(GESTUREINFO)
+            if msg == WM_POINTERDOWN:
+                finger_down()
+            elif msg == WM_GESTURE:
+                # GetGestureInfo の argtypes は _load の型。別の型（この関数の GESTUREINFO）を渡すと毎回 ArgumentError で
+                # 読めていなかった（2026-12-02）。GID_BEGIN を読むために同じ型で読む。パン（GID_PAN）は今まで既定の手続きが
+                # 扱っていて、それで指のスクロールが動いているので変えない（CN_TEXT_GESTURE_PAN=1 で読んだパンをここで扱う）
+                info_type = _GESTUREINFO if (_GESTUREINFO is not None and stop_on_down_enabled()) else GESTUREINFO
+                info = info_type()
+                info.cbSize = ctypes.sizeof(info_type)
                 if user32.GetGestureInfo(ctypes.c_void_p(lparam), ctypes.byref(info)):
                     if info.dwID in (GID_BEGIN, GID_END):
                         if info.dwID == GID_END:
-                            state.pop('gesture', None)
-                    elif info.dwID == GID_PAN:
+                            gesture_end(state)
+                        else:
+                            finger_down()
+                    elif info.dwID == GID_PAN and (info_type is GESTUREINFO
+                                                   or __import__('os').environ.get('CN_TEXT_GESTURE_PAN') == '1'):
                         delta, _pass = touch_step(state, msg, 0, True, gesture_y=info.y)
                         if delta:
                             post_wheel(hwnd, delta, info.x, info.y)
@@ -383,10 +557,14 @@ def _touch_api():
             elif msg in (WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP):
                 touch = from_touch(user32.GetMessageExtraInfo())
                 if msg == WM_LBUTTONDOWN:
+                    # 後ろの Canvas から送り直した指の押し（印が消えている）も指として覚える（CN_TOUCH_SCROLL）
+                    if not touch and _forwarded_touch.pop(int(hwnd), False):
+                        _press_touch[int(hwnd)] = True
+                        return comctl.DefSubclassProc(hwnd, msg, wparam, lparam)
                     _press_touch[int(hwnd)] = touch      # 離しの後も残す（Tk の束縛は知らせより後に走る）
                 y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
                 x = ctypes.c_short(lparam & 0xFFFF).value
-                delta, keep = touch_step(state, msg, y, touch)
+                delta, keep = touch_step_guarded(state, msg, y, touch)
                 if delta:
                     sx, sy = wheel_screen_xy(user32, hwnd, x, y)
                     post_wheel(hwnd, delta, sx, sy)
@@ -397,7 +575,7 @@ def _touch_api():
                 _press_touch.pop(int(hwnd), None)
                 comctl.RemoveWindowSubclass(hwnd, _touch_proc, TOUCH_SUBCLASS_ID)
         except Exception:
-            pass
+            _quiet('paper_window._touch_api.proc#1')
         return comctl.DefSubclassProc(hwnd, msg, wparam, lparam)
 
     _touch_proc = SUBCLASSPROC(proc)
@@ -443,7 +621,7 @@ def watch_touch_press(hwnd):
                 try:
                     _press_touch[int(h)] = from_touch(user32.GetMessageExtraInfo())
                 except Exception:
-                    pass
+                    _quiet('paper_window.watch_touch_press.proc#1')
             elif msg == WM_NCDESTROY:
                 _press_touch.pop(int(h), None)
                 comctl.RemoveWindowSubclass(h, _watch_proc, WATCH_SUBCLASS_ID)
@@ -463,4 +641,89 @@ def detach_text_touch(text_hwnd):
         api[2].RemoveWindowSubclass(text_hwnd, _touch_proc, TOUCH_SUBCLASS_ID)
         _touch_state.pop(int(text_hwnd), None)
     except Exception:
-        pass
+        _quiet('paper_window.detach_text_touch#1')
+
+
+# 欄の上に重ねた細い部品（ルーラーの線・終わりの二重罫線の Frame・装飾の余白の帯の Canvas など、本文の欄に place した子の
+# 窓）の上に置いた指（2026-11-24 うにさん「罫線やルーラーの上からも対応して」）。部品の窓が指の知らせを受けるので、本文の欄の
+# 手続きにも後ろの Canvas の送り直しにも乗らず、なぞりがスクロールにならなかった。部品の窓の手続きで「タッチから来た」印を
+# 見て、位置を本文の欄の中へ直し、後ろの Canvas と同じ決まり（forward_touch・touch_step・本文の欄の状態）でなぞりをホイールに、
+# 押しと離しを本文の欄のクリックにする。マウス・ペンの知らせは何もせずに通す（部品の今の働きはそのまま）。手続きは窓が
+# 消える時（WM_NCDESTROY）に外す。CN_TOUCH_SCROLL_OVERLAY=0 で前の形
+OVERLAY_SUBCLASS_ID = 0x434C     # 'CL'
+_overlay_proc = None
+
+
+def overlay_enabled(environ=None):
+    import os
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_TOUCH_SCROLL_OVERLAY') != '0' and back_touch_enabled(environ)
+
+
+def overlay_touch(user32, hwnd, target, msg, wparam, lparam, extra):
+    """部品の窓が受けた知らせ1つ。指の左ボタン・動きなら本文の欄（target）へ扱いを移して True。★ Tk を呼ばない。"""
+    if msg not in (WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP):
+        return False
+    if (int(extra) & 0xFFFFFF80) != (MI_WP_SIGNATURE | 0x80):
+        return False
+    import ctypes
+    import ctypes.wintypes as wt
+    pt = wt.POINT(ctypes.c_short(lparam & 0xFFFF).value, ctypes.c_short((lparam >> 16) & 0xFFFF).value)
+    user32.MapWindowPoints(wt.HWND(hwnd), wt.HWND(target), ctypes.byref(pt), 1)
+    moved = ((pt.y & 0xFFFF) << 16) | (pt.x & 0xFFFF)
+    return forward_touch(user32, target, msg, wparam, moved, extra=extra)
+
+
+def attach_overlay_touch(hwnd, target):
+    """部品の窓（hwnd）に、指を本文の欄（target）へ渡す手続きを掛ける。掛けたら True。"""
+    global _overlay_proc
+    if not hwnd or not target or not overlay_enabled():
+        return False
+    api = _touch_api()
+    if api is None:
+        return False
+    ctypes, user32, comctl = api
+    if _overlay_proc is None:
+        import ctypes.wintypes as wt
+        SUBCLASSPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wt.HWND, ctypes.c_uint, ctypes.c_size_t,
+                                          ctypes.c_ssize_t, ctypes.c_size_t, ctypes.c_size_t)
+        try:
+            user32.MapWindowPoints.argtypes = (wt.HWND, wt.HWND, ctypes.c_void_p, wt.UINT)
+            user32.MapWindowPoints.restype = ctypes.c_int
+        except Exception:
+            _quiet('paper_window.attach_overlay_touch#1')
+
+        def proc(h, msg, wparam, lparam, uid, data):
+            # ★ Tk を呼ばない（窓の手続きの中）
+            if msg == WM_POINTERDOWN:
+                finger_down()
+            elif msg in (WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP):
+                try:
+                    if overlay_enabled() and overlay_touch(user32, h, data, msg, wparam, lparam,
+                                                           user32.GetMessageExtraInfo()):
+                        return 0
+                except Exception:
+                    _quiet('paper_window.attach_overlay_touch.proc#1')
+            elif msg == WM_NCDESTROY:
+                comctl.RemoveWindowSubclass(h, _overlay_proc, OVERLAY_SUBCLASS_ID)
+            return comctl.DefSubclassProc(h, msg, wparam, lparam)
+        _overlay_proc = SUBCLASSPROC(proc)
+    try:
+        return bool(comctl.SetWindowSubclass(hwnd, _overlay_proc, OVERLAY_SUBCLASS_ID, target))
+    except Exception:
+        return False
+
+
+def touch_overlay(widget, target=None):
+    """Tk の部品（本文の欄に place した子）に attach_overlay_touch を掛ける（Tk の側から呼ぶ）。"""
+    if sys.platform != 'win32' or not overlay_enabled():
+        return False
+    try:
+        target = target if target is not None else widget.master
+        if getattr(widget, '_cn_overlay_touch', False):
+            return True
+        done = attach_overlay_touch(int(widget.winfo_id()), int(target.winfo_id()))
+        widget._cn_overlay_touch = done
+        return done
+    except Exception:
+        return False

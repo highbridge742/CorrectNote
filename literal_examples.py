@@ -34,8 +34,8 @@ _CLASSIFIED_AFTER = re.compile(r'\s*(?:は|が|も)\s*'+_EXAMPLE_LABEL+r'\s*'
 # of linguistic acceptability. Keep the spelling being discussed. A normal
 # action after the quote (正しく表示する / 自然に消える) is not this assertion.
 _EXPRESSION_ASSERTION_AFTER = re.compile(
-    r'\s*(?:は|が)\s*[、,]?\s*(?:(?:日本語|文法)(?:として|では)|文法的に)?\s*'
-    r'(?:成立(?:している|していない|しない)|(?:不自然|自然)(?:な(?:表現|文|文章|言い方|語形))?(?:でした|だった|でしょう|です|だ)|(?:正しい|おかしい)(?:です|でしょう)?)'
+    r'\s*(?:は|が)\s*[、,]?\s*(?:(?:確かに|十分|一応|まだ|まず)\s*[、,]?\s*)?(?:(?:日本語|文法)(?:として|では)|文法的に)?\s*'
+    r'(?:成立(?:している|していない|しない)|(?:不自然|自然)(?:な(?:表現|文|文章|言い方|語形))?(?:でした|だった|でしょう|です|であり|である|で、|だ)|(?:正しい|おかしい)(?:です|でしょう)?)'
     r'(?=$|[\s、。，．:：;；!?！？がとのねよかけ])')
 
 # 入力・表記した文字列そのものを報告する引用も、表記が記述の対象になる。
@@ -405,6 +405,84 @@ def _kana_pair_quotes(line):
     return out
 
 
+_ARROW_PAIR = re.compile(r'([^\s、。,，:：;；()（）「」『』\[\]【】→⇒]+)\s*[→⇒]\s*[（(「『【]?([^\s、。,，:：;；()（）「」『』\[\]【】→⇒]+)')
+
+
+def _kanji_reads_as(face,reading):
+    """face の漢字を1字ずつ字の読み（音・訓）に、かなをそのまま置いて reading になるか（雪ぐに＝ゆきぐに: 解析が
+    雪ぐ と切って読めない並び）。漢字は1字ずつ字の表の読みだけ"""
+    if not reading or not any('一'<=c<='鿿' for c in face):return False
+    try:
+        import kanji_onkun
+    except Exception:
+        return False
+    def kh(c):return chr(ord(c)-0x60) if 'ァ'<=c<='ヶ' else c
+    def isk(c):return '一'<=c<='鿿' or c=='々'
+    def go(i,j):
+        if i==len(face):return j==len(reading)
+        c=face[i]
+        if isk(c) and i+1<len(face) and isk(face[i+1]):
+            # 2字以上の漢字の並び（最大化）は語の読みで見る（字ごとの読みの組み合わせ さい｜たい｜か を通さない）
+            k=i
+            while k<len(face) and isk(face[k]):k+=1
+            try:
+                import kana_keep
+                r=''.join(kh(x) for x in (kana_keep._reading(face[i:k]) or ''))
+            except Exception:
+                r=''
+            return bool(r) and reading.startswith(r,j) and go(k,j+len(r))
+        if isk(c):
+            for r in kanji_onkun.readings_of(c) or ():
+                r=''.join(kh(x) for x in r)
+                if r and reading.startswith(r,j) and go(i+1,j+len(r)):return True
+            return False
+        return j<len(reading) and kh(c)==reading[j] and go(i+1,j+1)
+    try:
+        return go(0,0)
+    except Exception:
+        return False
+
+
+def _arrow_pair_ranges(line):
+    """「A → B」「A ⇒ B」で、A と B が似た字（読み）の並び（2026-12-02 うに 写しの解析: 字の直し方の例を書いた行の
+    A を B に直していた）。字の直しの例そのものなので両側を守る。似ていない並び（設定 → 表示 の道順）は対象外。
+    既定は見ない（2026-12-02 写しの比べ: うにの試しのタブは「打ち違い ⇒ 正しい形」で左を直すのを見る行で、左を守ると
+    直らなくなった・77行）。CN_LITERAL_ARROW_PAIR=1 で見る。
+    既定でも、A と B の読みが同じ（表記だけ違う: かな ⇒ 漢字まじり）並びは両側を守る（打ち違いではなく書き分けの例。
+    読みの違う 打ち違い ⇒ 正しい形 は左を直す・2026-12-02 写しの比べ）。CN_LITERAL_ARROW_SAME_READ=0 で前のまま"""
+    import os
+    if '→' not in line and '⇒' not in line:return []
+    same_only=os.environ.get('CN_LITERAL_ARROW_PAIR')!='1'
+    if same_only and os.environ.get('CN_LITERAL_ARROW_SAME_READ')=='0':return []
+    import difflib
+    def hira(t):
+        try:
+            from morphology import tokenize
+            r=''.join((x.reading if x.has_reading else x.surface) for x in tokenize(t))
+        except Exception:
+            r=t
+        return ''.join(chr(ord(c)-0x60) if 'ァ'<=c<='ヶ' else c for c in r)
+    out=[]
+    for m in _ARROW_PAIR.finditer(line):
+        a,b=m.group(1),m.group(2)
+        if a==b or max(len(a),len(b))>16:continue
+        if same_only:
+            # A がかなだけ（書き分けの例）の時だけ。漢字まじりの A（待ち外の補正 → 間違いの補正）は同じ読みの誤変換の例で、
+            # 左を直す（2026-12-02 写しの比べ）
+            if not all('ぁ'<=c<='ゖ' or 'ァ'<=c<='ヺ' or c=='ー' for c in a):continue
+            ra=hira(a)
+            for k in range(len(b),0,-1):
+                # B の頭だけが A と同じ読み（にゅうりょくみす ⇒ 入力ミスまで…）でもよい
+                if hira(b[:k])==ra or (k==len(b) and _kanji_reads_as(b,ra)):
+                    out.extend((m.span(1),(m.start(2),m.start(2)+k)))
+                    break
+            continue
+        if (difflib.SequenceMatcher(None,a,b,autojunk=False).ratio()>=0.5 or
+                difflib.SequenceMatcher(None,hira(a),hira(b),autojunk=False).ratio()>=0.6):
+            out.extend((m.span(1),m.span(2)))
+    return out
+
+
 def protected_ranges(line):
     """記述対象のコードポイント範囲。閉じていない引用や裸の括弧は対象外。"""
     if not isinstance(line,str) or not line:
@@ -445,6 +523,7 @@ def protected_ranges(line):
                 found.append(match.span(2));continue
             found.extend((match.span(1),match.span(2)))
     found.extend(_kana_pair_quotes(line))
+    found.extend(_arrow_pair_ranges(line))
     found.extend(_unquoted_error_ranges(line,quoted))
     found.extend(_unquoted_label_ranges(line,quoted,_SPELLING_AFTER,field_bound=True))
     found.extend(_unquoted_form_ranges(line,quoted))

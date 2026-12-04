@@ -55,7 +55,10 @@ def child():
             a=app.CorrectNoteApp(root);until(done);initial=a.store.revision()
             # Normal editing should use its usual 300 ms callback; no manual
             # _analyze/_start_background_tabs calls can mask a lost timer.
-            phase[0]='plain_edit';a.editor.insert('15.end','1');a._on_change();until(done)
+            # 2026-11-26 補正担当の判断: 重い段の後回し（deferred_stages）は時間の決まり（TYPING_STAGE_BUDGET 2秒）で起きるので、
+            # 前の行（15行目 よいでしょぅか。）では速さで答えが変わった。後回しが必ず起きる 寒ぃ日だ。（14行目）に打つ。
+            # 「重い答えを1回頼む」の期待はそのまま
+            phase[0]='plain_edit';a.editor.insert('14.end','1');a._on_change();until(done)
             # the edited row is asked light and then heavy right away (the typed queue, 2026-11-07): one full answer
             count=sum(c['phase']==phase[0] and c['kind']=='line' and not c['background'] and not c['light'] for c in calls)
             assert count==1,(phase[0],count,[c for c in calls if c['phase']==phase[0]]);emit(reanalyzed=count)

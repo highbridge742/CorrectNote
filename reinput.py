@@ -13,6 +13,8 @@
 IME の変換中（未確定の字がある間）のキーは IME に任せる。範囲の中で字を足し引きしても mark が追う。
 全体のフックは使わない（アプリの窓の中のキーだけ）。書き換え全部で Undo 1回。読みの台帳には書かない。
 """
+from quiet_errors import note as _quiet   # 黙って捨てるエラーを数える（第3章の5・CN_QUIET_ERRORS）
+import os
 import time
 
 TAG = 'cn_reinput'
@@ -35,6 +37,14 @@ _RETURN = ('Return', 'KP_Enter')
 _SPACES = (' ', '　')
 KINDS = ('homophone', 'kanji', 'kana')     # 読みが同じ候補だけ（打ち間違いの候補は出さない）
 HINT = '再入力変換: スペースで変換・Enterで確定・Escで元に戻す'
+# 打ったキーの読みが IME の読みと食い違った時（2026-11-25 21:37Z うにさん・AI分析 11-25 版 第3章の1・2-8 の案 B を控えめに:
+# 読みの出どころを帯に出す）。CN_REINPUT_PREFER_IME=0 で前の形（字数が同じなら打ったキーの読み・何も出さない）
+FROM_IME_NOTE = '読み：IME の読み（打ったキーでは「%s」。IME の読みと違うので、IME の読みにしました）'
+
+
+def prefer_ime_on(environ=None):
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_REINPUT_PREFER_IME') != '0'
 
 
 def _is_kana(ch):
@@ -273,12 +283,12 @@ class CursorHider:
                     widget.after_cancel(watch)
                     break
                 except Exception:
-                    pass
+                    _quiet('reinput.CursorHider.restore#1')
         for widget, cursor in saved.items():
             try:
                 widget.configure(cursor=cursor)
             except Exception:
-                pass
+                _quiet('reinput.CursorHider.restore#2')
 
     def mode_active(self):
         app = self.app
@@ -570,8 +580,15 @@ class ReInput:
         text = w.get(f'{row}.0', f'{row}.end')
         first, last = f'{row}.0+{span[0]}c', f'{row}.0+{span[1]}c'
         original = w.get(first, last)
-        reading = self.reading_of(row, span[0], original)
-        typed = self._typed_in(row, span)
+        self._mismatches = []
+        # 1語の読みと打ったキーを取るのに、本文全体を読んで行に分けるのは1回だけ（2026-11-25 21:42Z うにさん・AI分析
+        # 「1 語のために本文全体を読み直さない」・CN_REINPUT_ONE_READ=0 で前の形＝2回）。答えは同じ
+        self._lines_memo = {} if os.environ.get('CN_REINPUT_ONE_READ') != '0' else None
+        try:
+            reading = self.reading_of(row, span[0], original)
+            typed = self._typed_in(row, span)
+        finally:
+            self._lines_memo = None
         line_before = text
         w.tag_remove('sel', '1.0', 'end')
         w.mark_set(START, first); w.mark_gravity(START, 'left')
@@ -583,6 +600,10 @@ class ReInput:
         self.state.update(opened=self.current())
         self._place_caret(row, text, span, column, original, reading)
         self._say(HINT)
+        mismatches = getattr(self, '_mismatches', None) or ()
+        if mismatches and prefer_ime_on():
+            self.state.update(reading_source='ime', typed_kana=''.join(k for k, _r in mismatches))
+            self._say(FROM_IME_NOTE % '・'.join(k for k, _r in mismatches))
         hider = getattr(self.app, '_cursor_hider', None)
         if hider is not None:
             hider.hide()        # 始めた時点で（Ctrl 2回・Space・選択＋Space のどれでも）
@@ -702,13 +723,13 @@ class ReInput:
             if index is not None:
                 got.extend(index.readings_for_surface(ch) or ())
         except Exception:
-            pass
+            _quiet('reinput.ReInput._char_readings#1')
         try:
             one = self._reverse(ch)
             if one:
                 got.append(one)
         except Exception:
-            pass
+            _quiet('reinput.ReInput._char_readings#2')
         return [_hiragana(x) for x in got if x]
 
     def _owner(self):
@@ -731,14 +752,23 @@ class ReInput:
         try:
             w.tag_raise('sel', TAG)
         except Exception:
-            pass
+            _quiet('reinput.ReInput._color#1')
 
     def current(self):
         return self.widget.get(START, END)
 
+    # 書く手前で字を整える決まり（original, text）→ text。画面の側（app）が渡す（2026-11-26・AI分析 11-25 版 第3章の次点
+    # 「再入力変換の内部を、画面の側から差し替えない」: 前は app が _write を外から包んで字の幅を戻していた）
+    write_filter = None
+
     def _write(self, text, keep_cursor=False):
         """範囲の字を text にする。開いてから確定までの書き換えは Undo 1回。"""
         st, w = self.state, self.widget
+        if self.write_filter is not None and st is not None:
+            try:
+                text = self.write_filter(st.get('original'), text)
+            except Exception:
+                _quiet('reinput.ReInput._write#1')
         if keep_cursor:
             w.mark_set(HERE, 'insert'); w.mark_gravity(HERE, 'right')
         if text != self.current():
@@ -924,7 +954,7 @@ class ReInput:
             finally:
                 w.mark_set('insert', here)
         except Exception:
-            pass
+            _quiet('reinput.ReInput._remember_conversion#1')
 
     # --- 打った記録の引き継ぎ（2026-11-15 うにさん「再入力変換で変換した後、同じ所をもう一度再入力変換すると、漢字の
     # 読みが初回と違う読みのひらがなになる。打った時のキーの記録はあるので、2回目も押したキーの読みに戻るはず」）。
@@ -992,7 +1022,7 @@ class ReInput:
                 strokes, shifts = (whole[0][4], whole[0][5]) if whole else ((), ())
                 doc.remember(start, end, text, st['typed_reading'], strokes, shifts)
         except Exception:
-            pass
+            _quiet('reinput.ReInput._keep_typed#1')
 
     def on_answer(self, result):
         """本人が選んだ語を直す答えが来たら、右クリックの候補でその語を選び直したのと同じに覚える
@@ -1058,7 +1088,7 @@ class ReInput:
             w.tag_remove(TAG, '1.0', 'end')
             w.mark_unset(START, END)
         except Exception:
-            pass
+            _quiet('reinput.ReInput._drop#1')
 
     def keeps_row(self, row):
         """この行（1始まり）は今、範囲の中か（統合表示の自動反映が書き換えない）。"""
@@ -1146,11 +1176,11 @@ class ReInput:
             known = getattr(self.app, 'ime_readings', None)
             tries.extend(known.readings_for(word) if known is not None else ())
         except Exception:
-            pass
+            _quiet('reinput.ReInput._standalone#1')
         try:
             tries.extend(self._char_readings(word))
         except Exception:
-            pass
+            _quiet('reinput.ReInput._standalone#2')
         for other in tries:
             other = _hiragana(other) if other else None
             if other and _reads_as_kana(other) and other.startswith(head) and not other.endswith('っ'):
@@ -1185,10 +1215,17 @@ class ReInput:
     def _line_readings(self, row):
         """その行の確定の記録（本文は本文の控え・簡易入力は簡易入力の控え）。"""
         import analysis_work_app
-        lines = self.widget.get('1.0', 'end-1c').split('\n')
+        memo = getattr(self, '_lines_memo', None)
+        if memo is not None and row in memo:
+            return memo[row]
+        lines = self.widget.get('1.0', 'end-1c').split(chr(10))
         if self.quick:
-            return analysis_work_app.quick_line_readings(self.app, row - 1, lines)
-        return analysis_work_app.line_readings(self.app, row - 1, lines)
+            found = analysis_work_app.quick_line_readings(self.app, row - 1, lines)
+        else:
+            found = analysis_work_app.line_readings(self.app, row - 1, lines)
+        if memo is not None:
+            memo[row] = found
+        return found
 
     def _committed(self, row, column, surface):
         if self.quick and not self._quick_typed_on():
@@ -1239,8 +1276,21 @@ class ReInput:
         except Exception:
             kana = None
         if kana and len(kana) == len(_hiragana(reading or '')):
+            if prefer_ime_on() and kana != _hiragana(reading or ''):
+                # 打ったキーの読みが IME の読みと食い違う: 字数が同じでも IME の読み（2026-11-25 21:37Z うにさん）
+                note = getattr(self, 'note_mismatch', None)
+                if note is not None:
+                    note(kana, reading)
+                return reading
             return kana
         return reading
+
+    def note_mismatch(self, typed, reading):
+        """打ったキーの読みが IME の読みと食い違った（帯に出す）。"""
+        found = getattr(self, '_mismatches', None)
+        if found is None:
+            found = self._mismatches = []
+        found.append((typed, reading))
 
     def _read_gap(self, text):
         return ''.join(part if ascii_part else self._read_run(part) for ascii_part, part in _split_ascii(text))
@@ -1280,11 +1330,11 @@ class ReInput:
         try:
             got.append(self._first_conversion(reading))
         except Exception:
-            pass
+            _quiet('reinput.ReInput.choices_for#1')
         try:
             got.extend(self._listed(reading))
         except Exception:
-            pass
+            _quiet('reinput.ReInput.choices_for#2')
         got.append(reading)
         return list(dict.fromkeys(x for x in got if x))
 
@@ -1432,11 +1482,11 @@ def install_on_list(app, listbox):
             try:
                 listbox.tk.call('bind', tag, sequence, '')
             except Exception:
-                pass
+                _quiet('reinput.install_on_list.forget#1')
             try:
                 owner.deletecommand(name)
             except Exception:
-                pass
+                _quiet('reinput.install_on_list.forget#2')
         del bound[:]
     listbox.bind('<Destroy>', forget, add='+')
     listbox.after_idle(keys.remember_first)

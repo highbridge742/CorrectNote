@@ -62,7 +62,13 @@ def correct_line(line, *args, **kwargs):
     except Exception:
         return fn(line, *args, **kwargs)
     parent = _STATE.get()
-    if active and parent is not None and not parent['active'] and isinstance(line, str):
+    try:
+        # 文法で確かな印（活用の形が合わない続き）の文節の試しは、費用の下がりが小さくても通す（last_keystroke の
+        # 前からの決まり: 新しい**て**スマートフォン の て を抜いても費用は少ししか下がらない。2026-11-26 補正担当）
+        sure = bool(last_keystroke.SURE_TRIAL.get())
+    except Exception:
+        sure = False
+    if active and not sure and parent is not None and not parent['active'] and isinstance(line, str):
         STATS['candidates'] += 1
         if parent['cost'] is False:
             parent['cost'] = _cost(parent['line'])

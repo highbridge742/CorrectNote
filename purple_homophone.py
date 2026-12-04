@@ -91,6 +91,19 @@ def _chosen_rare(tok):
         return False
 
 
+def _restricted_word(tok):
+    """打った語が稀の表（kango_tier の AI の判定）に在る語（船首・高潮）なら替えない。その紫は稀なだけの印
+    （last_keystroke._mark_rare_clauses）で、身近な同音の語（選手・校長）に替える根拠にならない（2026-11-28 補正担当・
+    例文の正しい文: 船首を進みたい方向に → 選手）。切り替え CN_PURPLE_HOMOPHONE_RESTRICTED_KEEP=0 で前のまま"""
+    if os.environ.get('CN_PURPLE_HOMOPHONE_RESTRICTED_KEEP') == '0':
+        return False
+    try:
+        import kango_tier
+        return bool(kango_tier.is_restricted(tok.surface))
+    except Exception:
+        return False
+
+
 RANK_GAP = 40   # 替える表記が打った語よりこれだけ身近（段が小さい）でなければ替えない
 
 
@@ -176,7 +189,7 @@ def respell(line, result, run):
         if len(ok) == 1 and _variant(tok, ok[0]):
             out = _drop_purple(out, tok)
             continue
-        if len(ok) != 1 or _near_rank(tok.surface, ok[0]):
+        if len(ok) != 1 or _near_rank(tok.surface, ok[0]) or _restricted_word(tok):
             continue
         f = ok[0]
         text = text[:tok.start] + f + text[tok.end:]
@@ -235,15 +248,40 @@ def _rebuild(line, result, text, tok, face):
 
 def correct_line(line, *args, **kwargs):
     result = _orig['correct_line'](line, *args, **kwargs)
-    if not _on() or _busy:
+    if _busy:
         return result
+    if not _on():
+        return _quiet_left(line, result)
     _busy.append(1)
     try:
-        return respell(line, result, lambda new: _orig['correct_line'](new, *args, **kwargs))
+        out = respell(line, result, lambda new: _orig['correct_line'](new, *args, **kwargs))
     except Exception:
-        return result
+        out = result
     finally:
         _busy.pop()
+    return _quiet_left(line, out)
+
+
+def _quiet_left(line, out):
+    """入口が「同じ読みの動詞の漢字を替えただけで、組が例文に無いので戻した」所（homophone_quiet）で、上で同じ読みの
+    別の表記に替わらず元の字のまま残ったなら、その紫を外す（売っている: 打っている に替える理由は無い）。"""
+    try:
+        spans = (out or {}).get('homophone_quiet') or ()
+        if not spans or not isinstance(out, dict):
+            return out
+        done = out.get('corrected') or line
+        if len(done) != len(line):
+            return out
+        quiet = {tuple(sp) for sp in spans if done[sp[0]:sp[1]] == line[sp[0]:sp[1]]}
+        if not quiet:
+            return out
+        res = dict(out)
+        res['odd_spans'] = [sp for sp in out.get('odd_spans') or () if tuple(sp[:2]) not in quiet]
+        res['odd_reasons'] = [r for r in out.get('odd_reasons') or ()
+                              if not (tuple(r[:2]) in quiet and str(r[2]).startswith('直した形の「名詞＋助詞＋動詞」'))]
+        return res
+    except Exception:
+        return out
 
 
 def install():

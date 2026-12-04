@@ -218,6 +218,9 @@ DEFAULTS = {
     'theme_dark': 'dark',
     'decor': DEFAULT_DECOR,
     'decor_strength': DEFAULT_STRENGTH,
+    # 全角モードの装飾・濃さ（2026-11-24・app._saved_decor_full）。'same' は半角（decor・decor_strength）と同じ
+    'decor_full': 'same',
+    'decor_strength_full': 'same',
     'editor_font_family': DEFAULT_EDITOR_FONT[0],
     'editor_font_size': DEFAULT_EDITOR_FONT[1],
     # フォントのお気に入り（ピン・2026-10-30 うにさん）。フォントの一覧の上に並べる名前。初めから付けておくのは
@@ -267,6 +270,8 @@ DEFAULTS = {
     'keyboard_custom_rows': '',
     # かな入力の配列（JIS・親指シフト・新JIS）。既定は JIS で今までどおり。
     'kana_layout': 'jis',
+    # ローマ字の読み方（nn など）を IME に合わせる（2026-11-27 うにさん・romaji_ime）。auto は今の IME を見て決める
+    'romaji_ime': 'auto',
     # 検索ダイアログのチェックボックス。
     # 一度設定したら、同じ検索中はもちろん、次にアプリを
     # 開き直したときも同じ条件で検索できるようにする
@@ -395,8 +400,10 @@ class Settings:
         if not path or not os.path.exists(path):
             return
         try:
-            with open(path, encoding='utf-8') as f:
-                data = json.load(f)
+            # 壊れていたら元のファイルを別名で残してから既定値で動く（次の保存で消えないように）・BOM 付きも読む
+            # （json_keep・CN_KEEP_BROKEN_JSON・CN_READ_JSON_BOM・2026-11-25）
+            import json_keep
+            data, _state = json_keep.read(path, want=dict)
         except Exception:
             return    # 壊れていても既定値のまま動く
         if not isinstance(data, dict):
@@ -416,12 +423,15 @@ class Settings:
                    'keyboard_layout': KEYBOARD_LAYOUT_CHOICES,
                    'keyboard_shape': KEYBOARD_SHAPE_CHOICES,
                    'kana_layout': KANA_LAYOUT_CHOICES,
+                   'romaji_ime': ('auto', 'ms_ime', 'google', 'atok'),
                    'memory_usage': MEMORY_CHOICES,
                    'theme': THEME_CHOICES,
                    'theme_light': LIGHT_THEMES,
                    'theme_dark': DARK_THEMES,
                    'decor': DECOR_CHOICES,
                    'decor_strength': DECOR_STRENGTH_CHOICES,
+                   'decor_full': ('same',) + tuple(DECOR_CHOICES),
+                   'decor_strength_full': ('same',) + tuple(DECOR_STRENGTH_CHOICES),
                    'language': ('', 'ja', 'en')}
 
         for key, default in DEFAULTS.items():

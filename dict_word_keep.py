@@ -88,6 +88,12 @@ def _breaks(line, a, b):
         pass
     if os.environ.get('CN_DICT_WORD_KEEP_ADNOMINAL') != '0':
         found += _adnominal_particle(line)
+    try:
+        # 動詞の未然形のすぐ後ろの自立の動詞（取り掛か｜する）も文法の切れ目（2026-11-28 補正担当）
+        import pos_grammar
+        found += [x[:2] for x in pos_grammar._mizen_before_verb_spans(line) or ()]
+    except Exception:
+        pass
     return any(s < b + 1 and a - 1 < e for s, e in found)
 
 
@@ -161,6 +167,19 @@ def _set_phrase_frame(text, j1, j2):
     if head and head[-1] not in '。、，．,.!?！？「『（(・ 　→-':
         return False
     return text[j2:].startswith(('いたし', 'いたす', '致し', '致す', 'です', 'でし', 'でござ'))
+
+
+def _rare_to_common_noun(src, dst):
+    """src・dst がどちらも1語の名詞で、src は一般の文で珍しく（ime_reconvert の順位 DOUBT を超える）、dst は身近か"""
+    try:
+        import ime_reconvert as RC
+        from morphology import tokenize
+        a, b = list(tokenize(src)), list(tokenize(dst))
+    except Exception:
+        return False
+    if len(a) != 1 or len(b) != 1 or a[0].pos != '名詞' or b[0].pos != '名詞':
+        return False
+    return RC._rank(src) > RC.DOUBT and RC._rank(dst) <= RC.DOUBT
 
 
 def _same_reading(src, dst):
@@ -333,6 +352,9 @@ def _mazegaki(line, result):
     return out
 
 
+WHOLE_DETAIL_GAIN = 3000   # 一部だけ戻した行がこれだけ重くなるなら、その直しは丸ごと残す
+
+
 def keep(line, result, input_method='kana'):
     if not _on() or not isinstance(line, str) or not isinstance(result, dict):
         return result
@@ -371,6 +393,13 @@ def keep(line, result, input_method='kana'):
         if not mine:
             continue
         if all(d[2] == '語の組' for d in mine) and all(_same_reading(d[0], d[1]) for d in mine):
+            continue
+        # 意味の分類の直しでも、同じ読みの名詞どうしで、元が一般の文で珍しく直し先が身近なら、IME の表記の選び違い
+        # （2026-11-25 補正担当、うに タイピング検査: 来週 の所が IME で別の同じ読みの名詞になり、意味の分類の段は
+        # 直したのにここで戻していた）。正しい文で同じ読みの意味の分類の直しは動詞だけだったので名詞に限る。
+        # CN_DICT_WORD_KEEP_SAME_NOUN=0 で前のまま
+        if (all(d[2] == '意味の分類' for d in mine) and os.environ.get('CN_DICT_WORD_KEEP_SAME_NOUN') != '0'
+                and all(_same_reading(d[0], d[1]) and _rare_to_common_noun(d[0], d[1]) for d in mine)):
             continue
         if all(d[2] == '語の組' for d in mine) and (_request_frame(text, j2) or _set_phrase_frame(text, j1, j2)):
             continue
@@ -428,6 +457,31 @@ def keep(line, result, input_method='kana'):
         if _breaks(line, a, b):
             continue
         undo.append((i1, i2, j1, j2, a, b))
+    if undo and os.environ.get('CN_DICT_WORD_KEEP_WHOLE_DETAIL') != '0':
+        # 1つの直し（紫の所の打ち違い: 数で来 → ができ）が替えた所の一部だけを戻すと、半端な行（がで来）になる。
+        # 同じ直しの替えた所に戻さない所が在れば、その直しの所は戻さない（2026-11-26 補正担当 タイピング検査）。
+        # CN_DICT_WORD_KEEP_WHOLE_DETAIL=0 で前のまま
+        changed = [(i1, i2, j1) for tag, i1, i2, j1, j2 in ops if tag != 'equal']
+        done_u = {(u[0], u[1], u[2]) for u in undo}
+        keep_all = set()
+        for d in details:
+            if not (d[2] in _weak() and isinstance(d[0], str) and d[0]):
+                continue
+            mine = [c for c in changed if _covers(line, d[0], c[0], c[1])]
+            if len(mine) >= 2 and any(c in done_u for c in mine) and any(c not in done_u for c in mine):
+                # 一部だけ戻した行がはっきり不自然になる（がで来ました）時だけ。戻した所が打ち違いの直しの行き過ぎ
+                # （手間取った → 手間取って の て）なら一部を戻すほうが正しい
+                try:
+                    import morphology
+                    part = ''.join(line[i1:i2] if tag != 'equal' and (i1, i2, j1) in done_u and (i1, i2, j1) in mine
+                                   else (text[j1:j2] if tag != 'equal' else line[i1:i2])
+                                   for tag, i1, i2, j1, j2 in ops)
+                    cp, cf = morphology.path_cost(part), morphology.path_cost(text)
+                except Exception:
+                    cp = cf = None
+                if cp is not None and cf is not None and cp - cf >= WHOLE_DETAIL_GAIN:
+                    keep_all.update(mine)
+        undo = [u for u in undo if (u[0], u[1], u[2]) not in keep_all]
     if not undo:
         return result
     parts = []

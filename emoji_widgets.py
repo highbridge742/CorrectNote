@@ -19,6 +19,7 @@ FORWARD = ('<ButtonPress-1>', '<ButtonRelease-1>', '<Double-Button-1>', '<B1-Mot
 
 
 def on(environ=None):
+    """Text 以外の部品（候補の一覧・タブの名・行の状態の表）にも絵文字を色付きで出すか（CN_EMOJI_WIDGETS=0 で前の形）。"""
     environ = os.environ if environ is None else environ
     return environ.get('CN_EMOJI_WIDGETS') != '0'
 

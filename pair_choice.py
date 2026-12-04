@@ -22,6 +22,7 @@ KEY_WF_MARGIN = 250  # 1打違いの読みの名詞は、元の名詞が一般�
 LOOSE_PAIR = 10  # 元の名詞が例文に無く、候補の組がこれだけ在るとき（2026-11-05 かな入力の担当）
 LOOSE_WF_MARGIN = 100
 CUT_FIX = 100   # その名詞が1つだけで例文にこれだけ出るなら直す
+ONE_RATIO = 30   # 漢字1字の名詞は、候補の名詞が例文でこれだけ多く出ること
 CUT_NOUN = 20    # 述語の無い行（名詞＋助詞で終わる）で紫にするのは、1打違いの名詞が例文にこれだけ出るとき
 _DEMONSTRATIVE = frozenset(('この', 'その', 'あの', 'どの'))
 _FORMAL = {'ん', 'の', 'よう', 'こと', 'もの', 'ところ', 'わけ', 'はず', 'ため', 'とき', 'そう'}
@@ -170,7 +171,11 @@ def _pred_marks(toks, pairs):
         t, p, n = toks[j], toks[j - 1], toks[j - 2]
         if t.pos not in _PRED_POS or getattr(t, 'pos_sub', '') not in ('自立', '') or not _kanji_word(t.surface):
             continue
-        if p.pos != '助詞' or not _noun(n) or p.start != n.end or t.start != p.end:
+        # 形式の名詞（ところ・もの）も、組の回数が十分在る所だけ見る（ところに棲んで → 住んで）。直さず紫だけ。
+        # 2026-11-29 補正担当・うにのタイピング検査。CN_PAIR_PRED_FORMAL=0 で前のまま
+        formal = (n.pos == '名詞' and n.surface in _FORMAL and n.surface not in ('ん', 'の')
+                  and os.environ.get('CN_PAIR_PRED_FORMAL') != '0')
+        if p.pos != '助詞' or not (_noun(n) or formal) or p.start != n.end or t.start != p.end:
             continue
         # 述語のすぐ後ろに名詞（接尾の 地 など）が続く所（本を変え｜地｜に）は、述語の形が崩れた所（返しに の打ち違い）。
         # 述語の選び違いではないので触らない（買え地 にしていた・2026-11-06 ローマ字の試験）。CN_PAIR_PRED_NOUN_AFTER=0
@@ -192,8 +197,19 @@ def _pred_marks(toks, pairs):
         best = []
         for alt in _pred_alternatives(base, t.pos):
             c = _count(pairs, p.surface, n.surface, None, alt)
-            if c >= PRED_PAIR:
+            if c >= (PRED_FIX if formal else PRED_PAIR):
                 best.append((c, _split_okuri(alt)[0] + t.surface[len(head):]))
+        # 比べる語の並び（夏は｜例年より｜厚く）: 述語のすぐ前が 名詞＋より なら、その前の 名詞＋は・が（述語の主語）との組でも
+        # 比べる（夏は暑い）。元の述語の組がどちらにも無く、別の表記の組が PRED_FIX 回以上在る所だけ。2026-11-29 補正担当・
+        # うにのタイピング検査。CN_PAIR_PRED_YORI=0 で前のまま
+        if (not best and p.surface == 'より' and j >= 4 and toks[j - 3].pos == '助詞' and toks[j - 3].surface in ('は', 'が')
+                and _noun(toks[j - 4]) and toks[j - 4].end == toks[j - 3].start
+                and os.environ.get('CN_PAIR_PRED_YORI') != '0'
+                and not _count(pairs, toks[j - 3].surface, toks[j - 4].surface, None, base)):
+            for alt in _pred_alternatives(base, t.pos):
+                c = _count(pairs, toks[j - 3].surface, toks[j - 4].surface, None, alt)
+                if c >= PRED_FIX:
+                    best.append((c, _split_okuri(alt)[0] + t.surface[len(head):]))
         if not best:
             continue
         best.sort(reverse=True)
@@ -203,7 +219,7 @@ def _pred_marks(toks, pairs):
             # 選び違いの証にならない。別の述語の組も少ない（PRED_FIX 未満）なら紫にしない（作った正しい文: 家の鍵を閉める が
             # 鍵を締める 3回 だけで紫になっていた・2026-11-14）
             continue
-        marks.append((t.start, t.end, best[0][1] if len(best) == 1 and best[0][0] >= PRED_FIX else None))
+        marks.append((t.start, t.end, best[0][1] if len(best) == 1 and best[0][0] >= PRED_FIX and not formal else None))
     return marks
 
 
@@ -255,10 +271,21 @@ def propose(text, input_method='kana'):
     toks = list(tokenize(text))
     marks = []
     for i, t in enumerate(toks):
-        if not _noun(t) or len(t.surface) < 2 or not _kanji_word(t.surface):
+        # 漢字1字の名詞（液から歩いて → 駅）は、崩れた打ち方の切れ端のことが多いので、同じ読みの名詞の組が例文に十分在り
+        # （FIX_PAIR）、その名詞が例文で ONE_RATIO 倍以上よく出る所だけ見る（1打違いの読み・述語の無い行は見ない）。
+        # 2026-11-29 補正担当・うにのタイピング検査。CN_PAIR_ONE_CHAR=0 で前のまま
+        one = len(t.surface) == 1 and os.environ.get('CN_PAIR_ONE_CHAR') != '0'
+        if not _noun(t) or (len(t.surface) < 2 and not one) or not _kanji_word(t.surface):
             continue
         ctx = _contexts(toks, i)
-        cut = input_method == 'kana' and _cut_object(toks, i)
+        if one:
+            ctx = [c for c in ctx if c[0] not in ('続', '連体', 'の')]
+            # すぐ前の名詞・接頭詞に付いた1字（構成｜素・研究｜所）は複合語の尻で、切れ端ではない（2026-11-29 写しの
+            # 全タブ比べ: 構成素を持たない に紫）。CN_PAIR_ONE_CHAR_COMPOUND=0 で前のまま
+            if (i and toks[i - 1].end == t.start and toks[i - 1].pos in ('名詞', '接頭詞')
+                    and os.environ.get('CN_PAIR_ONE_CHAR_COMPOUND') != '0'):
+                continue
+        cut = input_method == 'kana' and _cut_object(toks, i) and not one
         if (not ctx and not cut) or any(_count(pairs, k, l, r, t.surface) for k, l, r in ctx):
             continue
         # 組が「名詞＋する」だけの所（追究して）: する はどのサ変の名詞にも付くので、組の回数は名詞の使われやすさを
@@ -283,6 +310,12 @@ def propose(text, input_method='kana'):
             c = max(_count(pairs, k, l, r, alt) for k, l, r in ctx)
             # 元の名詞が例文に一度も出ず、候補の組が例文によく在るなら、一般の文の珍しさの差は緩める（来襲の月曜日・紫まで）
             loose = here == 0 and c >= LOOSE_PAIR
+            if one:
+                # 一般の文（技術の語の多い文）の珍しさは見ない（液 と 駅 は一般の文では同じくらい）。例文の差だけで決めるので
+                # 直さず紫だけ（下の marks で直し先を付けない）
+                if c >= FIX_PAIR and nouns.get(alt, 0) >= ONE_RATIO * max(here, 1):
+                    best.append((c, alt))
+                continue
             if c >= MIN_PAIR and nouns.get(alt, 0) >= RATIO * max(here, 1) and \
                     _rarer_in_general(t.surface, alt, LOOSE_WF_MARGIN if loose else None):
                 best.append((c, alt))
@@ -290,11 +323,14 @@ def propose(text, input_method='kana'):
         # 組が「名詞＋する」だけなら、1打違いの読みの名詞（改作 → 解散）は する の付きやすさを数えるだけで選び分けの証に
         # ならない（同じ読みの選び違いより根拠が弱い）。1打違いは見ない（2026-11-09 正しい文 小説を改作した を崩した）。
         # CN_PAIR_KEY_SURU=0 で前のまま
-        key_ok = not (suru_only and os.environ.get('CN_PAIR_KEY_SURU') != '0')
+        key_ok = not (suru_only and os.environ.get('CN_PAIR_KEY_SURU') != '0') and not one
         if not best and ctx and input_method == 'kana' and here == 0 and key_ok:
             for alt in _key_alternatives(t.surface, _hira(t.reading)) - same:
                 c = max(_count(pairs, k, l, r, alt) for k, l, r in ctx)
-                if c >= KEY_PAIR and _rarer_in_general(t.surface, alt, KEY_WF_MARGIN):
+                # 候補の組が例文に十分多い（LOOSE_PAIR 以上: 京都に行く 13回）なら、一般の文の珍しさの差は緩める（境地に行く）。
+                # 2026-11-29 補正担当。CN_PAIR_KEY_LOOSE=0 で前のまま
+                loose_k = c >= LOOSE_PAIR and os.environ.get('CN_PAIR_KEY_LOOSE') != '0'
+                if c >= KEY_PAIR and _rarer_in_general(t.surface, alt, LOOSE_WF_MARGIN if loose_k else KEY_WF_MARGIN):
                     best.append((c, alt))
         # 行が名詞＋助詞で終わり（述語がまだ無い・〜で単軌を）、組で確かめられない所: 元の名詞が例文に
         # 一度も出ず、一般の文でもはっきり稀で、1打違いの読みの名詞が例文によく出るなら紫（直し先は決めない・2026-11-01 B）
@@ -309,7 +345,7 @@ def propose(text, input_method='kana'):
         if not best:
             continue
         best.sort(reverse=True)
-        if len(best) == 1 and best[0][0] >= FIX_PAIR:
+        if len(best) == 1 and best[0][0] >= FIX_PAIR and not one:
             marks.append((t.start, t.end, best[0][1]))
         else:
             marks.append((t.start, t.end, None))
@@ -337,8 +373,16 @@ def repair_line(line, result, decided=(), input_method='kana'):
     odd_now = [tuple(x[:2]) for x in list(result.get('odd_spans') or ()) + list(result.get('unsure_spans') or ())]
     new = done
     odd_add, details = [], []
+    ops0 = difflib.SequenceMatcher(None, line, done, autojunk=False).get_opcodes()
     for s, e, rep in sorted(marks, reverse=True):
         if any(x < e and s < y for x, y in changed):
+            # ほかの段が直した語そのもの（くょうち → 境地）の組が例文に無く、別の名詞の組なら在るなら、その直しは
+            # 決め手が弱い。直しは替えず、直した所に紫を付ける（2026-11-29 補正担当）。CN_PAIR_ON_CHANGED=0 で前のまま
+            if os.environ.get('CN_PAIR_ON_CHANGED') != '0':
+                for tag, i1, i2, j1, j2 in ops0:
+                    if tag != 'equal' and j1 == s and j2 == e and i2 > i1 \
+                            and not any(x < i2 and i1 < y for x, y in odd_now + odd_add):
+                        odd_add.append((i1, i2))
             continue
         org = None
         for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, done, line, autojunk=False).get_opcodes():

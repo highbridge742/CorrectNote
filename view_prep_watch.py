@@ -109,6 +109,21 @@ BUSY_CPU_S = 0.5        # 見張りの間（5秒）に子がこれだけ CPU を
 PATIENT_IDLE_S = 20.0
 
 
+STARTED_CPU_S = 0.15     # 最初の5秒にこれだけ CPU を使っていたら、求めは子に届いて解いている（CN_VIEW_PREP_STARTED）
+
+
+def started_on(environ=None):
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_VIEW_PREP_STARTED') != '0'
+
+
+def _cpu_since_stall(app, w):
+    start, now = w.get('cpu_at_stall'), child_cpu(app)
+    if start is None or now is None:
+        return None
+    return now - start
+
+
 def patient_on(environ=None):
     environ = os.environ if environ is None else environ
     return environ.get('CN_VIEW_PREP_PATIENT') != '0'
@@ -280,6 +295,14 @@ def tick(app, now=None):
             info = dict(state(app), **detail(app))
             if info.get('child_busy') is True:
                 # 子は計算している（重い行）: 止まりではない。次の5秒をまた見る
+                w.update(since=now, cpu_at_stall=child_cpu(app), was_busy=True, idle_from=None)
+                info = None
+                busy = True
+            elif (info.get('child_busy') is False and not w.get('was_busy') and started_on()
+                  and (_cpu_since_stall(app, w) or 0.0) >= STARTED_CPU_S):
+                # 最初の5秒で子が少しでも計算していた: 求めは子に届いて解いている（重い行は IME への問い合わせ・表を
+                # 読む間に子の CPU が少ない）。計算していた子と同じく、続けて PATIENT_IDLE_S 秒休むまで取り消さない
+                # （2026-11-28 22:20 JST の記録: 解き始めて5.3秒の行を取り消していた）。CN_VIEW_PREP_STARTED=0 で前の形
                 w.update(since=now, cpu_at_stall=child_cpu(app), was_busy=True, idle_from=None)
                 info = None
                 busy = True

@@ -82,6 +82,7 @@ from analysis_work import current_input
 # **画面に出す言葉を作るだけ**——補正の答えには触らない。
 import explain
 import ui_lang
+from quiet_errors import note as _quiet   # 黙って捨てるエラーを数える（第3章の5・CN_QUIET_ERRORS）
 
 #: 候補一覧のいちばん下に足す説明の見出し（項目48-MD）。
 #: **決めているのはこの2行**——`_make_dropdown` が「ここから下は
@@ -159,7 +160,7 @@ def wheel_message_time(event):
         if (now - message_time) & 0xffffffff < 60000:
             return message_time
     except Exception:
-        pass
+        _quiet('app.wheel_message_time#1')
     return tk_time
 
 
@@ -424,7 +425,20 @@ def _keep_typed_ascii(original, text):
     if not any(c.isascii() and c.isalnum() for c in original):
         return text
     if any('！' <= c <= '～' for c in original):
-        return text
+        if os.environ.get('CN_REINPUT_KEEP_ASCII_EACH') == '0':
+            return text
+        # 半角と全角が混ざった範囲（2026-11-26・AI分析 11-25 版 #16「A！ を再入力変換すると A まで全角になる」）: 1字ずつ、
+        # 開いた範囲で全角だった字は全角のまま、半角だった字だけ半角へ戻す（前は範囲全体で戻すのをやめていた）。
+        # CN_REINPUT_KEEP_ASCII_EACH=0 で前の形
+        full = {c for c in original if '！' <= c <= '～'}
+        half = {c for c in original if c.isascii()}
+        out = []
+        for c in text:
+            if '！' <= c <= '～' and c not in full and chr(ord(c) - 0xfee0) in half:
+                out.append(chr(ord(c) - 0xfee0))
+            else:
+                out.append(c)
+        return ''.join(out)
     return ''.join(chr(ord(c) - 0xfee0) if '！' <= c <= '～' else c for c in text)
 
 
@@ -448,7 +462,7 @@ def _handoff_cursor_hider(base):
                             widget.after_cancel(watch)
                             break
                         except Exception:
-                            pass
+                            _quiet('app._handoff_cursor_hider.HandoffCursorHider.restore#1')
                 self.saved, self.at = {}, None
                 for widget, shape in saved.items():
                     if widget not in pointer.saved:
@@ -456,7 +470,7 @@ def _handoff_cursor_hider(base):
                 try:
                     pointer._cn_hidden_at = tuple(at)
                 except Exception:
-                    pass
+                    _quiet('app._handoff_cursor_hider.HandoffCursorHider.restore#2')
                 return
             super().restore()
             if saved and pointer is not None and pointer.saved:
@@ -516,18 +530,18 @@ def _pin_left(widget):
             if float(widget.xview()[0]) > 0.0:
                 widget.xview_moveto(0.0)
         except Exception:
-            pass
+            _quiet('app._pin_left.back#1')
 
     def moved(first, last):
         try:
             if float(first) > 0.0 and state['job'] is None:
                 state['job'] = widget.after_idle(back)
         except Exception:
-            pass
+            _quiet('app._pin_left.moved#1')
     try:
         widget.configure(xscrollcommand=moved)
     except Exception:
-        pass
+        _quiet('app._pin_left#1')
 
 
 def _view_key(widget):
@@ -619,9 +633,28 @@ from correction_entry import correct_line
 # 本体で path_cost を直接使う道（子が使えない時の候補一覧・紫の並びの候補など）も、子と同じ速い版に（path_cost_fast・答えは janome と同じ・CN_FAST_PATH_COST=0 で前の形。2026-11-08）
 try:
     import analysis_worker as _fast_cost_worker
-    _fast_cost_worker._fast_path_cost()
+    if os.environ.get('CN_FAST_COST_LAZY') == '0':
+        _fast_cost_worker._fast_path_cost()
+    else:
+        # 差し替えは本体で path_cost を初めて使う時に（2026-11-30 うにさん「作り替える」＝本体が形態素の表を読まない形）。
+        # 起動の時に差し替えると、janome の辞書（約70MB）をその場で読む。使うまでは元の path_cost のまま（答えは同じ）。
+        # CN_FAST_COST_LAZY=0 で前の形（起動の時に差し替える）。試験: tests_fast_cost_lazy_20261130
+        def _install_fast_cost_on_first_use():
+            import morphology as _m
+            _real = _m.path_cost
+
+            def path_cost(line):
+                if _m.path_cost is path_cost:
+                    _m.path_cost = _real
+                    _fast_cost_worker._fast_path_cost()
+                return _m.path_cost(line)
+            path_cost.__wrapped__ = _real
+            path_cost.__doc__ = _real.__doc__
+            path_cost._lazy_fast = True
+            _m.path_cost = path_cost
+        _install_fast_cost_on_first_use()
 except Exception:
-    pass
+    _quiet('app.module#1')
 from seed_vocabulary import load_seed
 
 # 窓の縁と中身の間（px）。うにさん（2026-10-15）「行の左にある枠の外から、ウインドウの
@@ -658,7 +691,7 @@ APP_TITLE = 'CorrectNote'
 # 「判断に迷った箇所」から**「不自然な文字列」**へ入れ替え（既定オン・
 # 補正が入った範囲には付けない）、**かな書きのアルファベット読みを
 # 英字に直す**（`エフ2 → F2`）、スクロール後の反映（項目48-IZ〜）。
-APP_VERSION = '1.20.0'
+APP_VERSION = '1.20.1'
 
 # 控え（session.json・ime_readings）と語彙の自動保存の間合い（2026-10-20 うにさんの決定で5分）。
 # 以前は打つ手が止まって1.5秒ごとに丸ごと書き直していた。最初の変更から5分後にまとめて1回
@@ -1367,7 +1400,7 @@ def _merge_folder(source, dest):
     try:
         os.rmdir(source)        # 空の時だけ消える
     except Exception:
-        pass
+        _quiet('app._merge_folder#1')
     return moved
 
 
@@ -1410,7 +1443,7 @@ def move_caches_into(base, target):
             os.replace(source, dest)
             moved += 1
         except Exception:
-            pass
+            _quiet('app.move_caches_into#1')
     return moved
 
 
@@ -1790,7 +1823,7 @@ def _hide_end_rule_while_scrolling(w):
             try:
                 line.place_forget()
             except Exception:
-                pass
+                _quiet('app._hide_end_rule_while_scrolling#1')
 
 
 def _title_inline_top_in_header(target):
@@ -1927,7 +1960,7 @@ class LineNumberGutter(tk.Canvas):
             try:
                 self.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.LineNumberGutter._defer_while_scrolling#1')
         try:
             self._defer_job = self.after(int(left * 1000) + 1, self._deferred_redraw)
         except Exception:
@@ -1952,7 +1985,7 @@ class LineNumberGutter(tk.Canvas):
             try:
                 self.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.LineNumberGutter.redraw#1')
         target = self.target
         # 文字の裏の絵（appearance.Paper）も、行の場所が変わったかもしれない
         paper = getattr(target, '_correctnote_paper', None)
@@ -1979,7 +2012,7 @@ class LineNumberGutter(tk.Canvas):
             try:
                 backdrop.draw(self, width)
             except Exception:
-                pass
+                _quiet('app.LineNumberGutter.redraw#2')
         # 48-VV: 画面外の全行へ dlineinfo を問い合わせない。
         try:
             top = int(target.index('@0,0').split('.')[0])
@@ -2177,12 +2210,12 @@ class LineNumberGutter(tk.Canvas):
                 target.mark_set(CorrectNoteApp._sel_anchor_mark(target),
                                 start)
             except Exception:
-                pass
+                _quiet('app.LineNumberGutter._select_lines#1')
             try:
                 import drag_move
                 drag_move.mark_lines(target)    # 行番号で選んだ印（行頭へドラッグで移すと行として移す・CN_LINE_DRAG_MOVE）
             except Exception:
-                pass
+                _quiet('app.LineNumberGutter._select_lines#2')
             # Shift+行番号クリックで2点間を選ぶための控え（48-RC）
             self._sel_anchor_line = lo
             # ドラッグで動かしている側の端（b）を見せる。
@@ -2195,7 +2228,7 @@ class LineNumberGutter(tk.Canvas):
             # そのままコピー（Ctrl+C）もできるようにしておく。
             target.focus_set()
         except Exception:
-            pass
+            _quiet('app.LineNumberGutter._select_lines#3')
 
     def _on_shift_press(self, event):
         """
@@ -2281,7 +2314,7 @@ class LineNumberGutter(tk.Canvas):
             try:
                 self.after_cancel(self._autoscroll_id)
             except Exception:
-                pass
+                _quiet('app.LineNumberGutter._on_release#1')
             self._autoscroll_id = None
         if anchor is None:
             return
@@ -2304,7 +2337,7 @@ class LineNumberGutter(tk.Canvas):
         try:
             self.on_pick_lines(lo, hi)
         except Exception:
-            pass
+            _quiet('app.LineNumberGutter._on_release#2')
 
     def _on_double_click(self, event):
         line = self._line_at_y(event.y)
@@ -2378,7 +2411,7 @@ class CorrectNoteApp:
                 try:
                     self._align_pane_rows()
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._queue_window_icons.refresh#1')
         self._icon_after_id = self.root.after_idle(refresh)
 
     def _run_after_first_map(self, call):
@@ -2437,7 +2470,7 @@ class CorrectNoteApp:
             if ico:
                 self.root.iconbitmap(default=ico)
         except Exception:
-            pass        # X11 は .ico を受け取れない。PNG のほうで足りる
+            _quiet('app.CorrectNoteApp._apply_window_icon#1')        # X11 は .ico を受け取れない。PNG のほうで足りる
         self._set_window_icons_win32()
 
     # 窓そのものが持つアイコン（Alt+Tab が見るのはこちら）。
@@ -2560,7 +2593,7 @@ class CorrectNoteApp:
             if getattr(self.store, 'legacy_on_disk', False):
                 self.store.save()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp.__init__#1')
         # **育ちのデータを消す**（項目48-QL/48-QN）。
         # うにさんの指定への回答3「推奨のとおり初期分だけ」——
         # 語の共起（`context_vec.json`）と字の並び（`charngram.json`）は
@@ -2574,7 +2607,7 @@ class CorrectNoteApp:
                 if os.path.exists(_grown):
                     os.remove(_grown)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp.__init__#2')
         # 語彙が空だと補正が一切効かないため、初回起動時に常用語を投入する
         # **書けなくても起動は止めない**（すぐ上の移行と同じ形）。
         # `os.replace` は Windows では**書き込み先を誰かが掴んでいると
@@ -2584,7 +2617,7 @@ class CorrectNoteApp:
             try:
                 self.store.save()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp.__init__#3')
         _t_vocab = time.monotonic()
 
         # 補正結果をクリックして示された判断（誤補正の抑止）
@@ -2604,7 +2637,7 @@ class CorrectNoteApp:
             if _n:
                 self.choices.load()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp.__init__#4')
         # janome 辞書の読み索引（候補づくり用）。初回使用時に構築する
         self.dict_index = DictIndex(DICT_INDEX_FILE)
         # **同音異義語かの判定に使う材料を預ける**（項目48-QH）。
@@ -2618,7 +2651,7 @@ class CorrectNoteApp:
             import last_choice as _lc_mod
             _lc_mod.set_active(self.choices)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp.__init__#5')
         # 語の共起から作る軽量な文脈ベクトル。
         # 同じ読みに複数の有力な表記がある場合（過ぎ／好き 等）に、
         # 周辺の語と意味的に馴染む方を選ぶ追加の手がかりに使う。
@@ -2749,6 +2782,14 @@ class CorrectNoteApp:
         # 補正の表を引く（候補の根拠・簡易入力の候補）ので、ここで当てる。
         # 解析の子には task['keyboard'] で届く（analysis_async・quick_analysis）。
         keyboard_layout.apply_spec(keyboard_layout.spec(self.settings))
+        # ローマ字の読み方（nn など）を IME に合わせる（2026-11-27 うにさん・romaji_ime）。auto は今の IME を2秒ごとに見直す
+        # （1回 1ms ほど）。CN_ROMAJI_IME_SETTING=0 で前の形
+        try:
+            import romaji_ime
+            romaji_ime.set_setting(self.settings.get('romaji_ime'))
+            romaji_ime.start(self.root)
+        except Exception:
+            _quiet('app.CorrectNoteApp.__init__#romaji_ime')
         # デバッグメニューで縮めた待ち（範囲の外・壊れた値は既定へ戻す）
         import debug_menu
         self.settings.set('debug_timings', debug_menu.normalize(
@@ -2760,7 +2801,7 @@ class CorrectNoteApp:
             import memory_usage
             memory_usage.export_env(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp.__init__#6')
 
         # **IME が確定した「表記 → 打った読み」の対**（設計25）。
         #
@@ -2778,13 +2819,24 @@ class CorrectNoteApp:
         # **差すのはここ1か所。** 差さなければ今までどおり逆算だけで
         # 動く（ものさしはそちらで回る）。
         self.ime_readings = IMEReadings(IME_READINGS_FILE).load()
+        try:        # 覚えた読みの表記を版ごとに数える（控えから戻した行を全部解き直さない・2026-11-27・ime_learned）
+            import ime_learned
+            ime_learned.install(self)
+        except Exception:
+            _quiet('app.CorrectNoteApp.__init__#ime_learned')
+        try:        # 解析の子への頼みの流れを字を入れずに書く（開発の印 analysis_trace.enable がある時だけ・2026-11-28）
+            import analysis_trace_log
+            analysis_trace_log.install()
+            analysis_trace_log.install_app(self)
+        except Exception:
+            _quiet('app.CorrectNoteApp.__init__#analysis_trace_log')
         self._ime_pairs_dirty = False    # 新しい対を覚えたか（下記）
         self._load_usage_counts()
         try:        # 補正の段の使われ方を数えるか（デバッグメニューのチェック・既定オフ・2026-11-20）
             import usage_counts as _usage_counts
             _usage_counts.ON = bool(self.settings.get('debug_usage_counts'))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp.__init__#7')
         self._load_respell_stats()
         # 見張りの控え。**Windows 以外では使われない**が、
         # 「在るのに空」と「そもそも無い」を分けないで済むよう、
@@ -2799,13 +2851,13 @@ class CorrectNoteApp:
             kanji_guess.set_ime_readings_provider(
                 self.ime_readings.readings_for)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp.__init__#8')
         try:
             # 英字まじりの打った読み（2026-11-14）を typed_back へ（本体で補正する時。子は analysis_worker が差す）
             import typed_back
             typed_back.set_provider(self.ime_readings.mixed_readings_for)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp.__init__#9')
 
         # 語彙の控えからの復元（vocabulary_restore.json があれば一回だけ）。
         # 手入れの第1版（下記）が連用形（打ち・入れ・出し）まで
@@ -2835,7 +2887,7 @@ class CorrectNoteApp:
                     self.settings.set('vocab_repair_fragments_v2_done', True)
                     self.settings.save()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp.__init__#10')
         # その回の起動中だけ効く「一時解除」。
         # 設定ファイルには書かない（書くと次回も解除されたままになり、
         # 「一時的」でなくなるため）。アプリを開き直せば元に戻る。
@@ -2916,11 +2968,11 @@ class CorrectNoteApp:
                 self._prune_ime_readings()
                 self.ime_readings.save()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp.__init__#11')
             try:
                 self._sz_prune_log()      # 消えたときの記録も同じ（48-TM）
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp.__init__#12')
         _t_restore = time.monotonic()
 
         # 閉じるときに、その時点の内容を必ず控える。
@@ -2990,7 +3042,7 @@ class CorrectNoteApp:
             print(timing)
             self.root.after(15000, self._freeze_startup_objects)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp.__init__#13')
 
         # 初回起動時は、辞書の取り込みと索引の作成を自動で行う。
         # どちらも「やらないと候補が出ない」土台なので、
@@ -3029,7 +3081,7 @@ class CorrectNoteApp:
             try:
                 self.root.after(2000, self._maybe_offer_data_update)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._first_run_setup#1')
             return
         try:
             from janome_import import HAS_JANOME
@@ -3096,7 +3148,7 @@ class CorrectNoteApp:
             self.settings.set('manual_en_extracted', APP_VERSION)
             self.settings.save()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._extract_manual_en#1')
         return dst
 
     def _extract_manual(self, force=False):
@@ -3151,14 +3203,14 @@ class CorrectNoteApp:
                     try:
                         os.remove(_old)
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp._extract_manual#1')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._extract_manual#2')
         try:
             self.settings.set('manual_extracted', APP_VERSION)
             self.settings.save()
         except Exception:
-            pass    # 印が残せなくても動作には支障がない
+            _quiet('app.CorrectNoteApp._extract_manual#3')    # 印が残せなくても動作には支障がない
         return dst
 
     def _extract_manual_on_start(self):
@@ -3166,14 +3218,14 @@ class CorrectNoteApp:
         try:
             self._extract_manual(force=False)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._extract_manual_on_start#1')
         # 英語の説明書は、英語で起動した時だけ書き出す（日本語で起動した時・途中で英語へ替えた時は、説明書を押すまで
         # 書き出さない・2026-11-23 うにさん）
         if self._manual_wants_english():
             try:
                 self._extract_manual_en(force=False)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._extract_manual_on_start#2')
 
     def open_manual(self):
         """
@@ -3258,11 +3310,11 @@ class CorrectNoteApp:
             try:
                 dlg.grab_release()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp.ask_yes_no.close#1')
             try:
                 dlg.destroy()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp.ask_yes_no.close#2')
 
         # × と Esc は「キャンセル」
         dlg.protocol('WM_DELETE_WINDOW', lambda: close(False))
@@ -3297,7 +3349,7 @@ class CorrectNoteApp:
             dlg.grab_set()
             self.root.wait_window(dlg)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp.ask_yes_no#1')
         return result['v']
 
     def _show_busy_dialog(self, message):
@@ -3332,7 +3384,7 @@ class CorrectNoteApp:
         try:
             dlg.destroy()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._close_busy_dialog#1')
 
     def _auto_import_dictionary(self):
         """初回セットアップ: 辞書からよく使う語を取り込む。"""
@@ -3347,7 +3399,7 @@ class CorrectNoteApp:
             if len(self.store.to_list()) >= DEFAULT_MAX_WORDS:
                 return False
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._auto_import_dictionary#1')
 
         self.status.config(text='初回の準備: 辞書を取り込んでいます…')
         self.root.update_idletasks()
@@ -3364,7 +3416,7 @@ class CorrectNoteApp:
             try:
                 self.store.save()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._auto_import_dictionary#2')
         return bool(added)
 
     def _auto_build_index(self):
@@ -3403,7 +3455,7 @@ class CorrectNoteApp:
             with open(SETUP_FILE, 'w', encoding='utf-8') as f:
                 json.dump(data, f, ensure_ascii=False, indent=1)
         except Exception:
-            pass    # 印が残せなくても動作には支障がない（次回また試すだけ）
+            _quiet('app.CorrectNoteApp._mark_setup_done#1')    # 印が残せなくても動作には支障がない（次回また試すだけ）
 
     # ------------------------------------------------------------
     # アプリを更新したあとの、辞書と索引の作り直し（項目48-T・D-1）
@@ -3425,12 +3477,12 @@ class CorrectNoteApp:
             from janome_import import IMPORT_RECIPE_VERSION
             stamp['recipe'] = IMPORT_RECIPE_VERSION
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._data_recipe_stamp#1')
         try:
             from dict_index import CACHE_VERSION
             stamp['index_version'] = CACHE_VERSION
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._data_recipe_stamp#2')
         return stamp
 
     def _read_setup_file(self):
@@ -3543,7 +3595,7 @@ class CorrectNoteApp:
                         self.status.config(text=f'辞書を見ています… {n} 語')
                         self.root.update_idletasks()
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp._rebuild_dictionary_and_index.progress#1')
 
                 added = import_from_janome(self.store, progress=progress,
                                            only_new=True)
@@ -3590,7 +3642,7 @@ class CorrectNoteApp:
             self._analyze_cause = '辞書と索引の作り直し'
             self._analyze()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._rebuild_dictionary_and_index#1')
         saved = self._read_setup_file()
         self._mark_setup_done(
             dictionary=bool(added) or saved.get('dictionary', False),
@@ -3600,7 +3652,7 @@ class CorrectNoteApp:
                 text=(f'辞書と索引を作り直しました（語を {added} 件追加）'
                       if added else '索引を作り直しました'))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._rebuild_dictionary_and_index#2')
         self._update_status()
 
     # ------------------------------------------------------------
@@ -3629,7 +3681,7 @@ class CorrectNoteApp:
             if need > 0:
                 self.editor.insert('end', '\n' * need)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._pad_blank_lines#1')
 
     def _start_warmup(self):
         """
@@ -3711,7 +3763,7 @@ class CorrectNoteApp:
                 try:
                     self.store._tokenize_fn = corrector.make_tokenizer(self.store)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._start_warmup._work#1')
                 # **辞書の読み索引もここで読み込む**（2026-08-16・実機）。
                 # 普段の起動では誰も `ensure_built` を呼ばず、索引が
                 # **空のまま全行の解析が走っていた**（控えの見分けに
@@ -3724,7 +3776,7 @@ class CorrectNoteApp:
                 try:
                     self.dict_index.ensure_built()
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._start_warmup._work#2')
                 # 「1語として在るか」の表（seed_japanese・項目48-FC・100万語で
                 # 0.62秒）と異様さの表（oddness・項目48-IR・1.35秒）も裏で先に
                 # 読む。最初の解析の途中で止まらないように（表が無ければ
@@ -3737,7 +3789,7 @@ class CorrectNoteApp:
                     import memory_usage
                     memory_usage.preload_tables(self)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._start_warmup._work#3')
                 try:
                     from context_vec import ContextVectorStore
                     cv = ContextVectorStore(CONTEXT_VEC_FILE)
@@ -3791,7 +3843,7 @@ class CorrectNoteApp:
             try:
                 plan['worker'].close()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._close_english_worker#1')
             plan['worker'] = None
 
     def _restore_warmup_scheduler(self):
@@ -3808,7 +3860,7 @@ class CorrectNoteApp:
             try:
                 self.status.config(text='準備中…（読み書きはできます）')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._poll_warmup#1')
             self.root.after(50, self._poll_warmup)
             return
         self._restore_warmup_scheduler()
@@ -3821,7 +3873,7 @@ class CorrectNoteApp:
         try:
             self.status.config(text='')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._poll_warmup#2')
         # 最初の解析の**前**に、メモにある英単語を覚えておく。
         # あとから覚えても、本文が変わっていない行は解析し直されない
         # ので、その回は直らないまま残る（実機で Planetarium が
@@ -3836,7 +3888,7 @@ class CorrectNoteApp:
                 try:
                     self.store.save_in_background()     # 起動の途中で本体を止めない（0.6秒・2026-11-03）
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._poll_warmup#3')
         else:
             self._learn_english_from_tabs()
         # 前回の解析結果の控えを読む（項目48-L）。**英単語の
@@ -3895,7 +3947,7 @@ class CorrectNoteApp:
         try:
             os.remove(restore_path)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._apply_vocab_restore#1')
 
     def _restore_session(self):
         """前回の続きを開く。無ければ空の状態で始める。
@@ -3929,7 +3981,7 @@ class CorrectNoteApp:
                 else:
                     self.status.config(text='前回の続きを開きました')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._restore_session#1')
 
     def editor_source_text(self):
         """
@@ -4063,11 +4115,23 @@ class CorrectNoteApp:
         store = getattr(self, '_tab_top_px', None)
         if store is None:
             store = self._tab_top_px = {}
-        store[id(tab)] = (tab, top, int(d[1]))
+        store[id(tab)] = (tab, top, int(d[1]), self._cursor_place())
         if len(store) > 64:
             live = {id(t) for t in getattr(self.session, 'tabs', ()) or ()}
             for key in [k for k in store if k not in live]:
                 store.pop(key, None)
+
+    def _cursor_place(self):
+        """カーソルの位置と、その行の画面の上からの高さ・欄の幅（カーソルが見えていなければ None）。"""
+        if os.environ.get('CN_TAB_KEEP_CURSOR_Y') == '0':
+            return None
+        try:
+            d = self.editor.dlineinfo('insert')
+            if not d:
+                return None
+            return (self.editor.index('insert'), int(d[1]), self.editor.winfo_width())
+        except Exception:
+            return None
 
     def _apply_top_pixels(self, tab, top, widgets):
         """_remember_top_pixels で覚えた位置へ、行の中の px まで戻す（行番号で当てた直後に呼ぶ）。"""
@@ -4083,7 +4147,18 @@ class CorrectNoteApp:
         if not d:
             return
         shift = int(d[1]) - got[2]
-        if shift <= 0 or shift > 200:
+        if not 0 < shift <= 200:
+            shift = 0
+        # カーソルの行が前と同じ高さに見えるように。離れている間にカーソルより上の行へ品詞のフォントが付くと、一番上の行だけを
+        # 合わせた形では、その行の分（1行 4px）下がって見えた（見えている間に付いた時は boundary_colors が戻している）。
+        # 欄の幅が変わった時・カーソルが動いた時・見えていない時は合わせない（2026-12-03・R-20261203-02・
+        # CN_TAB_KEEP_CURSOR_Y=0 で前の形・試験 tests_tab_keep_cursor_y_20261203）
+        was, now = got[3], self._cursor_place()
+        if was and now and was[0] == now[0] and was[2] == now[2]:
+            move = now[1] - was[1]
+            if abs(move) <= 200:
+                shift = move
+        if not shift:
             return
         for widget in widgets:
             if widget is None:
@@ -4091,7 +4166,7 @@ class CorrectNoteApp:
             try:
                 widget.yview_scroll(shift, 'pixels')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_top_pixels#1')
 
     def _schedule_session_save(self):
         """控えを書き出す予約。最初の変更から AUTOSAVE_MS 後に1回（予約済みなら延ばさない）。"""
@@ -4111,7 +4186,7 @@ class CorrectNoteApp:
             try:
                 self.store.save_in_background()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._schedule_store_save.save#1')
         self._store_save_after_id = self.root.after(AUTOSAVE_MS, save)
 
     def _cancel_store_save(self):
@@ -4121,7 +4196,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._cancel_store_save#1')
 
     def _on_windows_session_end(self):
         """Windows の終了・再起動・サインアウト（WM_QUERYENDSESSION を Tk が WM_SAVE_YOURSELF
@@ -4130,19 +4205,19 @@ class CorrectNoteApp:
         try:
             self._design33_flush()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_windows_session_end#1')
         if self._session_after_id:
             try:
                 self.root.after_cancel(self._session_after_id)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_windows_session_end#2')
             self._session_after_id = None
         self._save_session()     # ここで ime_readings も書かれる
         self._cancel_store_save()
         try:
             self.store.save()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_windows_session_end#3')
         self._save_analysis_cache()
 
     def _has_unsaved_backup(self):
@@ -4162,11 +4237,11 @@ class CorrectNoteApp:
                 for child in multiprocessing.active_children():
                     child.terminate()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._close_for_windows_end#1')
             try:
                 sys.stdout.flush(); sys.stderr.flush()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._close_for_windows_end#2')
             os._exit(0)
 
     CONSOLE_CLOSE_WAIT_S = 4.0     # Windows がコンソールの閉じを待つのは約5秒
@@ -4198,7 +4273,7 @@ class CorrectNoteApp:
             if kernel.SetConsoleCtrlHandler(self._console_handler, 1):
                 self.root.after(200, self._watch_console_close)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._install_console_close_save#1')
 
     @staticmethod
     def _has_console():
@@ -4218,7 +4293,7 @@ class CorrectNoteApp:
         try:
             self.root.after(200, self._watch_console_close)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._watch_console_close#1')
 
     def _save_session(self):
         self._session_after_id = None
@@ -4227,7 +4302,7 @@ class CorrectNoteApp:
             self._name_tabs_for_backup()
             self.session.save()
         except Exception:
-            pass    # 控えが取れなくても編集は続けられる
+            _quiet('app.CorrectNoteApp._save_session#1')    # 控えが取れなくても編集は続けられる
         self._backup_tabs()
         # **IME の読みの対**も、控えと同じ間合いで書く（設計25(甲)）。
         # 変わっていなければ何もしない（`save` の中で見ている）。
@@ -4245,15 +4320,15 @@ class CorrectNoteApp:
         try:
             self._prune_ime_readings()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._save_session#2')
         try:
             self._sz_prune_log()          # 消えたときの記録も同じ（48-TM）
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._save_session#3')
         try:
             self.ime_readings.save()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._save_session#4')
         self._save_usage_counts()
         self._save_respell_stats()
 
@@ -4269,7 +4344,7 @@ class CorrectNoteApp:
                 import odd_respell
                 odd_respell.set_rank_stats(True)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._load_respell_stats#1')
 
     def _save_respell_stats(self):
         """本体で数えた分も足して、変わっていれば書く（消したあとは消す）。"""
@@ -4282,7 +4357,7 @@ class CorrectNoteApp:
             respell_stats.save(RESPELL_STATS_FILE)
             self._respell_saved = now
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._save_respell_stats#1')
 
     def _load_usage_counts(self):
         """前に書いた数を足し込む（ENGINE_STAMP が違えば読まない＝0 から）。うにさんが 2026-10-24 に「長期的に数える」と
@@ -4298,7 +4373,7 @@ class CorrectNoteApp:
             if isinstance(data, dict) and data.get('engine_stamp') == ENGINE_STAMP:
                 usage_counts.merge(data.get('counts'))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._load_usage_counts#1')
 
     def _save_usage_counts(self):
         """いまの数を書く（数が無い・前と同じなら書かない）。CN_USAGE_COUNTS=0 で書かない"""
@@ -4317,7 +4392,7 @@ class CorrectNoteApp:
             os.replace(tmp, USAGE_COUNTS_FILE)
             self._usage_saved = data
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._save_usage_counts#1')
 
     # タブのバックアップ（tab_backup・2026-10-23 うにさん）。保存（ファイルへの保存と、開いているタブの
     # 定期の保存）のたびに、変わったタブだけ。朝4時をまたぐまでは同じ1つを上書き。残す数は BACKUP_KEEP
@@ -4342,7 +4417,7 @@ class CorrectNoteApp:
             menu.entryconfigure(index, label=self._manual_backup_label(),
                                 state='normal' if self.BACKUP_MANUAL_KEEP > 0 else 'disabled')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._refresh_file_menu#1')
 
     def _make_manual_backup(self):
         """File menu: a manual backup of the tab shown now. Returns the file, or None."""
@@ -4352,7 +4427,7 @@ class CorrectNoteApp:
         try:
             self._capture_session()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._make_manual_backup#1')
         tab = self.session.current()
         text = (tab or {}).get('text') or ''
         if not text.strip():
@@ -4393,7 +4468,7 @@ class CorrectNoteApp:
                 if tab_backup.save(savedata_dir(), key, text, self.BACKUP_KEEP, title=tab_title(tab)):
                     done[key] = text
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._backup_tabs#1')
 
     def _tab_backup_items(self, index):
         """タブの右クリックの下に、そのタブのバックアップを新しい順に（選ぶと別の窓で見る）。"""
@@ -4462,7 +4537,7 @@ class CorrectNoteApp:
         try:
             gc.freeze()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._freeze_startup_objects#1')
 
     def _prune_ime_readings(self):
         """
@@ -4506,6 +4581,65 @@ class CorrectNoteApp:
         ir.keep_only_in(texts)
 
     def _on_close(self):
+        """閉じる。閉じ始めに見張りを立て、閉じ終わらないまま止まったら、どこで止まったかを close_hang_log.txt に残す
+        （2026-12-01 うにさんのアプリが閉じる途中で約2時間残った・close_watch・CN_CLOSE_WATCH）。閉じる動きは変えない。"""
+        watch = None
+        try:
+            import close_watch
+            watch = close_watch.start(savedata_dir(), close_watch.child_pids(self))
+            self._close_watch = watch
+        except Exception:
+            watch = None
+        import close_watch as _close_watch
+        self._close_phase = 'closing'
+        try:
+            return self._on_close_inner()
+        except Exception:
+            # 途中の例外で窓が消えず、mainloop と裏の解析の予約が回り続けた（2026-12-01・CN_CLOSE_ALWAYS_FINISH）。
+            # 字を含まない形で残し、後の段へ進む（下の finally）
+            if not _close_watch.always_finish_on():
+                raise
+            _close_watch.note_exception(savedata_dir(), '_on_close_inner', *sys.exc_info()[:1], sys.exc_info()[2])
+        finally:
+            if _close_watch.always_finish_on():
+                self._finish_close_steps()
+            if watch is not None:
+                watch.finish()
+
+    def _finish_close_steps(self):
+        """閉じる途中で例外が出た時の残りの段（済んだ段は飛ばす）。どの段の例外も字を含まない形で残し、次の段へ進む:
+        session → 語彙 → 解析の控え → 子を止める（止まらなければ終了させる）→ 窓を消す。試験: tests_close_exception_20261201"""
+        import close_watch as _close_watch
+        try:
+            alive = bool(self.root.winfo_exists())
+        except Exception:
+            alive = False
+        phase = getattr(self, '_close_phase', 'closing')
+        if not alive and phase == 'done':
+            return
+        def step(name, action):
+            try:
+                action()
+            except Exception:
+                _close_watch.note_exception(savedata_dir(), name, sys.exc_info()[0], sys.exc_info()[2])
+        self._closing = True
+        if phase == 'closing':
+            step('_save_session', lambda: self._save_session())
+        if phase in ('closing', 'session_saved'):
+            step('store.save', lambda: self.store.save())
+            step('_save_analysis_cache', lambda: self._save_analysis_cache())
+        step('analysis_async.close', lambda: analysis_async.close(self))
+        for name in ('_correction_worker', '_prefetch_worker', '_quick_worker'):
+            worker = getattr(self, name, None)
+            process = getattr(worker, 'process', None)
+            if process is not None:
+                step('terminate', lambda p=process: p.is_alive() and p.terminate())
+        step('hotkeys.stop', lambda: self.hotkeys.stop())
+        if alive:
+            step('root.destroy', lambda: self.root.destroy())
+        self._close_phase = 'done'
+
+    def _on_close_inner(self):
         _freeze = getattr(self, '_freeze_log', None)        # 閉じる間の遅さは固まりの記録に入れない
         if _freeze is not None:
             _freeze.close()
@@ -4530,7 +4664,7 @@ class CorrectNoteApp:
         typo_check=getattr(self,'_typo_check',None)
         if typo_check is not None:typo_check.close()      # its own analysis child (candidate_check)
         try:self._close_doc_windows()                     # second windows (doc_window)
-        except Exception:pass
+        except Exception:_quiet('app.CorrectNoteApp._on_close#1')
         fit_job = getattr(self, '_toolbar_fit_job', None)
         if fit_job is not None:
             self.root.after_cancel(fit_job)
@@ -4563,12 +4697,12 @@ class CorrectNoteApp:
             try:
                 self._teardown_file_drop()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_close#2')
             if self._session_after_id:
                 try:
                     self.root.after_cancel(self._session_after_id)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._on_close#3')
                 self._session_after_id = None
             try:
                 self._drain_ime_result_events()
@@ -4576,7 +4710,7 @@ class CorrectNoteApp:
                 if events is not None:events.close()
                 self._ime_result_events=None
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_close#4')
             # 変換の見張りを止める（設計25(甲)）。止めずに destroy すると
             # 予約が生き残り、無くなったウィジェットを触りに行く。
             job = getattr(self, '_ime_watch_id', None)
@@ -4584,28 +4718,43 @@ class CorrectNoteApp:
                 try:
                     self.root.after_cancel(job)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._on_close#5')
                 self._ime_watch_id = None
             # 設計33: 確定していない仮の記録を、閉じる前に確定する
             try:
                 self._design33_flush()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_close#6')
             # 解析中・待ちの自動学習を済ませてから語彙を保存する（2026-10-18）
             try:
                 self._finish_learning_now()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_close#7')
+            # 学習が済んだら解析の子はもう要らない（語彙・session・控えの書き出しは本体の手元の物だけで書く）。ここで子を
+            # 止める: 閉じる途中で止まった時に、子が CPU を使い続けた（2026-12-01 うにさんのアプリで約2時間・
+            # CN_CLOSE_STOP_CHILDREN_EARLY=0 で前の形＝書き出しの後に止める）
+            if os.environ.get('CN_CLOSE_STOP_CHILDREN_EARLY') != '0':
+                try:
+                    analysis_async.close(self)
+                except Exception:
+                    _quiet('app.CorrectNoteApp._on_close#children')
+            _watch = getattr(self, '_close_watch', None)
+            if _watch is not None:
+                _watch.phase = 'saving'      # 書き出しの間は、最後の守りで切らない
             self._save_session()     # ここで ime_readings も書かれる
+            self._close_phase = 'session_saved'
             self._cancel_store_save()
             try:
                 self.store.save()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_close#8')
             # **語彙を保存したあとで**解析結果の控えを書く。
             # 見分けに vocabulary.json の更新時刻を使うので、順番が逆だと
             # 次回起動で必ず食い違って捨てられる。
             self._save_analysis_cache()
+            self._close_phase = 'saved'
+            if _watch is not None:
+                _watch.phase = 'saved'
             # 保存は済んだ。このあとコンソールが閉じられても待たせない
             saved = getattr(self, '_console_saved', None)
             if saved is not None:
@@ -4616,9 +4765,10 @@ class CorrectNoteApp:
             try:
                 self.hotkeys.stop()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_close#9')
             analysis_async.close(self)
             self.root.destroy()
+            self._close_phase = 'done'
         finally:
             self._restore_warmup_scheduler()
 
@@ -4632,7 +4782,7 @@ class CorrectNoteApp:
                                     keep_texts=self._open_tab_keys())
                 self._analysis_evicted = {}
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._save_analysis_cache#1')
 
     def _open_tab_keys(self):
         """いま開いているタブの本文の鍵（_analysis_key）。ディスクの控えに残すタブを決める。
@@ -4860,7 +5010,33 @@ class CorrectNoteApp:
                     partial[key] = [r if recent_free(r) else None for r in rows]
                     del tabs[key]
             partial = {k: [r if r is not None and recent_free(r) else None for r in v] for k, v in partial.items()}
+        if os.environ.get('CN_CACHE_DROP_CLOSED') != '0':
+            # 閉じたタブ・空にする前の本文（メモリの控えには残る）を、ファイルの控えに書かない（2026-11-25 09:00Z うにさん・
+            # AI分析）。残すのは今開いているタブの本文（と、いま出している・解いている本文）だけ。CN_CACHE_DROP_CLOSED=0 で前の形
+            tabs, partial = self._drop_closed_from_cache(tabs, partial)
         return fp, tabs, partial
+
+    def _drop_closed_from_cache(self, tabs, partial):
+        live = self._live_tab_keys()
+        return ({k: v for k, v in tabs.items() if k in live}, {k: v for k, v in partial.items() if k in live})
+
+    def _live_tab_keys(self):
+        """今開いているタブの本文の鍵（_analysis_key）。画面に出している本文・解いている本文も。"""
+        keys = set()
+        try:
+            for tab in getattr(self.session, 'tabs', None) or ():
+                text = tab.get('text') or ''
+                keys.update((text, self._analysis_key(text)))
+        except Exception:
+            _quiet('app.CorrectNoteApp._live_tab_keys#1')
+        for get in (lambda: getattr(self, '_analyze_text', '') or '', lambda: self.editor_source_text()):
+            try:
+                text = get() or ''
+                keys.update((text, self._analysis_key(text)))
+            except Exception:
+                _quiet('app.CorrectNoteApp._live_tab_keys#2')
+        keys.discard('')
+        return keys
 
     ANALYSIS_CACHE_AUTOSAVE_MS = 30000
 
@@ -4898,7 +5074,7 @@ class CorrectNoteApp:
                 fp, tabs, partial = payload
                 done = (sum(len(v) for v in tabs.values())
                         + sum(1 for v in partial.values() for r in v if r is not None))
-                if done and done != getattr(self, '_analysis_autosaved_rows', None):
+                if done and done != getattr(self, '_analysis_autosaved_rows', None) and self._autosave_due(done, time.monotonic()):
                     self._analysis_autosaved_rows = done
                     import analysis_cache
                     import threading
@@ -4911,8 +5087,28 @@ class CorrectNoteApp:
                                      kwargs=dict(generation=generation, keep_texts=self._open_tab_keys())).start()
                     self._analysis_evicted = {}
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._analysis_cache_autosave#1')
         self._schedule_analysis_cache_autosave()
+
+    AUTOSAVE_BUSY_GAP_S = 120
+
+    def _autosave_due(self, done, now):
+        """済んだ行が増え続けている間は、前に書いてから AUTOSAVE_BUSY_GAP_S たつまで書かない。増えるのが止まったら（前の見回りと
+        同じ数）すぐ書く（2026-11-29 16:06Z うにさん「処理を軽くできるところがないか検討して」: 全部のタブの解き直しの間、30秒ごとに
+        控え全体を書いていた）。同じ数は書かない（呼ぶ側も見ている）。CN_AUTOSAVE_BUSY_GAP=0 で前の形。
+        試験: tests_autosave_busy_gap_20261130"""
+        last_seen = getattr(self, '_autosave_last_seen', None)
+        self._autosave_last_seen = done
+        if done == getattr(self, '_autosave_written', None):
+            return False
+        if os.environ.get('CN_AUTOSAVE_BUSY_GAP') != '0':
+            written_at = getattr(self, '_autosave_written_at', None)
+            growing = last_seen is not None and done != last_seen
+            if written_at is not None and growing and now - written_at < self.AUTOSAVE_BUSY_GAP_S:
+                return False
+        self._autosave_written = done
+        self._autosave_written_at = now
+        return True
 
     # ------------------------------------------------------------
     # 検索と置換
@@ -4978,7 +5174,7 @@ class CorrectNoteApp:
             if focus is None or focus.winfo_toplevel() is self.root:
                 self._drop_quick_topmost()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._open_find_dialog_guarded#1')
         try:
             focused_editor = (self.root.focus_get() is self.editor)
         except Exception:
@@ -4987,6 +5183,26 @@ class CorrectNoteApp:
         if not focused_editor:
             self.open_find_dialog(replace)
             return
+
+        if os.environ.get('CN_FIND_GUARD_IME') != '0':
+            # 遅らせるのは IME が変換中の時だけ（2026-11-29 03:19Z うにさん「検索欄を出してすぐに文字を打つと、無変換で
+            # 確定される」）。打った時刻で 0.35秒遅らせていた間に打った字は本文の欄の IME に入り、窓へ焦点が移る時に IME が
+            # 変換前のまま確定していた。変換中でなければ、その場で出す。変換中なら終わるまで待つ（下の時刻の決まりの元の
+            # 理由: 確定の操作が Ctrl+F の IME で、変換中に窓が焦点を奪い字が欠けた）。分からない時は前の形。試験:
+            # tests_find_guard_ime_20261129
+            try:
+                import ime_watch
+                composing = (bool(ime_watch.composition_active(int(self.editor.winfo_id())))
+                             if ime_watch.HAS_SUPPORT else None)
+            except Exception:
+                composing = None
+            if composing is False:
+                self.open_find_dialog(replace)
+                return
+            if composing:
+                import time         # この関数の下で import time している（関数の中では局所の名前）
+                self._find_guard_wait(replace, time.monotonic() + self.FIND_IME_WAIT_S)
+                return
 
         import time
         last = getattr(self, '_last_editor_change_at', 0.0)
@@ -5003,6 +5219,24 @@ class CorrectNoteApp:
             self.root.after(wait_ms, lambda: self.open_find_dialog(replace))
         except Exception:
             self.open_find_dialog(replace)
+
+    FIND_IME_WAIT_S = 1.5       # 変換中に Ctrl+F・Ctrl+H を押した時、変換が終わるのを待つ長さ（過ぎたら出す）
+    FIND_IME_POLL_MS = 40
+
+    def _find_guard_wait(self, replace, until):
+        """IME の変換が終わったら検索の窓を出す（_open_find_dialog_guarded・CN_FIND_GUARD_IME）。"""
+        try:
+            import ime_watch
+            composing = bool(ime_watch.composition_active(int(self.editor.winfo_id())))
+        except Exception:
+            composing = False
+        if composing and time.monotonic() < until:
+            try:
+                self.root.after(self.FIND_IME_POLL_MS, lambda: self._find_guard_wait(replace, until))
+                return
+            except Exception:
+                _quiet('app.CorrectNoteApp._find_guard_wait#1')
+        self.open_find_dialog(replace)
 
     def _alt_i_find_all_tabs(self, event=None):
         """メモ欄・補正欄・簡易入力の欄で文字を選んで Alt+I: 選んだ文字で全タブ検索（検索の窓が無ければ開く）。
@@ -5100,7 +5334,7 @@ class CorrectNoteApp:
             if self.editor.tag_ranges('sel'):
                 return self.editor.get('sel.first', 'sel.last')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._find_selection_from_main#1')
         return ''
 
     def open_find_dialog(self, replace=False):
@@ -5120,10 +5354,19 @@ class CorrectNoteApp:
                         self._find_entry.select_range(0, 'end')
                         self._find_entry.icursor('end')
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp.open_find_dialog#1')
                 dlg.deiconify()
                 dlg.lift()
                 dlg.focus_force()
+                if not replace and os.environ.get('CN_FIND_REFOCUS_ENTRY') != '0':
+                    # 焦点は検索欄へ・字は全部選んだ形（続く Enter が検索欄の「次を検索」に届く）。前は窓そのものに焦点が
+                    # あって Enter が届かなかった（2026-12-01 14:06Z うにさん・試験 tests_find_ctrl_f_open_20261201）
+                    try:
+                        self._find_entry.focus_set()
+                        self._find_entry.select_range(0, 'end')
+                        self._find_entry.icursor('end')
+                    except Exception:
+                        _quiet('app.CorrectNoteApp.open_find_dialog#2')
                 if replace:
                     if not self._replace_entry.winfo_manager():
                         self._find_replacement.set(self._find_query.get())
@@ -5226,7 +5469,7 @@ class CorrectNoteApp:
             try:
                 _e.bind('<KeyPress>', self._on_ime_ascii_key, add=True)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp.open_find_dialog#2')
 
         layout2 = os.environ.get('CN_FIND_LAYOUT2') != '0'
         find_options = [('大文字と小文字を区別する', self._find_match_case),
@@ -5515,7 +5758,7 @@ class CorrectNoteApp:
                 import emoji_widgets as _emoji_widgets
                 _emoji_widgets.listbox(lb)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._show_find_history#1')
             lb.selection_set(0)
             lb.activate(0)
 
@@ -5525,27 +5768,27 @@ class CorrectNoteApp:
                     if sel:
                         self._find_query.set(lb.get(sel[0]))
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._show_find_history._pick#1')
                 # **焦点を先に検索欄へ返してから閉じる**（項目48-SL）。焦点を
                 # 持つ小窓を destroy すると Tk は「焦点の在る窓が無い」になり、
                 # そのあとの focus_set は OS の焦点を動かさない（写しで実測）
                 try:
                     entry.focus_set()
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._show_find_history._pick#2')
                 self._close_find_history()
                 try:
                     entry.icursor('end')
                     entry.select_range(0, 'end')
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._show_find_history._pick#3')
                 return 'break'
 
             def _cancel(_e=None):
                 try:
                     entry.focus_set()       # 先に返す（項目48-SL・上と同じ）
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._show_find_history._cancel#1')
                 self._close_find_history()
                 return 'break'
 
@@ -5580,7 +5823,7 @@ class CorrectNoteApp:
             if sel and sel[0] == 0 and cancel is not None:
                 return cancel()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_find_history_up#1')
         return None
 
     def _close_find_history(self):
@@ -5590,7 +5833,7 @@ class CorrectNoteApp:
             try:
                 pop.destroy()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._close_find_history#1')
 
     def _find_follow_tab(self):
         """
@@ -5639,7 +5882,7 @@ class CorrectNoteApp:
             else:
                 entry.focus_set()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._find_follow_tab#1')
         return True
 
     def _close_find_dialog(self):
@@ -5650,7 +5893,7 @@ class CorrectNoteApp:
             try:
                 dlg.destroy()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._close_find_dialog#1')
         self._find_dialog = None
 
     def _save_find_option(self, key, var):
@@ -5664,7 +5907,7 @@ class CorrectNoteApp:
             self.settings.set(key, bool(var.get()))
             self.settings.save()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._save_find_option#1')
 
     # 検索の窓が出ている間、見つかった文字を FIND_EMPHASIS_PERCENT ％で見せる（2026-10-23
     # うにさん。窓を閉じたら戻す。_clear_find_marks と同じ時に消える）。デバッグメニューの【表示】
@@ -5677,7 +5920,7 @@ class CorrectNoteApp:
             self.editor.tag_remove('found', '1.0', 'end')
             self.editor.tag_remove('found_current', '1.0', 'end')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._clear_find_marks#1')
         import emphasis_font
         emphasis_font.clear(self.editor, self._FIND_EMPHASIS)
 
@@ -5726,7 +5969,7 @@ class CorrectNoteApp:
             import auto_candidates as _AC
             _AC.jumped(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._do_find#1')
         text = self._editor_text()
         spans = self._highlight_all(pattern)
         if not spans:
@@ -5888,7 +6131,7 @@ class CorrectNoteApp:
             x, y = fit_in_area(x, y, outer_w, outer_h, other)
             dlg.geometry(f'{w}x{h}+{x}+{y}')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._place_all_tab_left_monitor#1')
 
     ALL_TAB_MAX_H = 430
 
@@ -6079,7 +6322,7 @@ class CorrectNoteApp:
             import auto_candidates as _AC
             _AC.jumped(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._open_all_tab_hit#1')
         tree = self._all_tab_tree
         selected = tree.selection()
         hit = self._all_tab_hits.get(selected[0]) if selected else None
@@ -6229,14 +6472,14 @@ class CorrectNoteApp:
                     if edits:
                         ui_projection.rebase(self,before,self.editor_source_text(),(edits[0][0],edits[-1][1]))
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._replace_editor_text#1')
                 self._sync_typed_shadow()
             self._pad_blank_lines()
         if cursor_offset is not None:
             try:
                 self.editor.mark_set('insert', self._offset_to_index(cursor_offset))
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._replace_editor_text#2')
         self.editor.yview_moveto(top)
         self._mark_dirty()
         self._analyze()
@@ -6276,7 +6519,7 @@ class CorrectNoteApp:
                 try:
                     self.editor.focus_set()
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._find_next_shortcut#1')
             return 'break'
         return self._do_find(backwards)
 
@@ -6316,7 +6559,7 @@ class CorrectNoteApp:
             try:
                 self.hotkeys.set_enabled(n, self._hotkey_active(n))
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_hotkey_state#1')
 
     def _on_toggle_hotkey(self, name, var):
         """表示メニューのチェックでホットキーのオン/オフを切り替える。"""
@@ -6403,7 +6646,7 @@ class CorrectNoteApp:
             try:
                 self.status.config(text=msg)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_quick_hotkey_fallback#1')
             return None
 
         # オンのはずなのに届いてしまった＝登録が外れている
@@ -6455,16 +6698,16 @@ class CorrectNoteApp:
                           if self._layout_is_unified()
                           else self.EDITOR_HEADER_TEXT), fg=MUTED)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._flash_editor_header._restore#1')
             try:
                 self._update_header_visibility(self.editor.yview()[0])
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._flash_editor_header._restore#2')
 
         try:
             self.root.after(int(seconds * 1000), _restore)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._flash_editor_header#1')
 
     def _on_toggle_quick_hint(self):
         """簡易入力ウィンドウの説明文を出すかどうかを切り替える。"""
@@ -6490,7 +6733,7 @@ class CorrectNoteApp:
                 # 設定ファイルには影響しない
                 var.set(False)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._suspend_hotkey#1')
         label = HOTKEY_LABELS.get(name, name)
         self.status.config(
             text=f'{label} での呼び出しを解除しました'
@@ -6571,7 +6814,7 @@ class CorrectNoteApp:
         try:
             self._hotkey_queue.put_nowait(name)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_hotkey_triggered#1')
 
     # ホットキーの受け取りを見に行く間隔（ミリ秒）。押してから窓が出るまでの待ち（最大この長さ）になる。
     # ホットキーの箱を覗く間隔（2026-11-07 うにさん「ホットキーは1秒に2回」。40ms から。押した分は次の覗きで必ず拾う）
@@ -6583,6 +6826,7 @@ class CorrectNoteApp:
 
         入っていれば簡易入力ウィンドウを開く。空なら何もしない。
         """
+        import queue
         try:
             while True:
                 name = self._hotkey_queue.get_nowait()
@@ -6592,13 +6836,18 @@ class CorrectNoteApp:
                     else:
                         self._open_quick_capture(name)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._poll_hotkey_queue#1')
+        except queue.Empty:
+            # 箱が空なのはいつものこと（見回りのたびに1回）。黙って捨てたエラーとして数えない（2026-11-26・件数の86%が
+            # これだった・tools_local\quiet_hotspots_20261126.md）。CN_QUIET_SKIP_EMPTY=0 で前の形（数える）
+            if os.environ.get('CN_QUIET_SKIP_EMPTY') == '0':
+                _quiet('app.CorrectNoteApp._poll_hotkey_queue#2')
         except Exception:
-            pass    # 箱が空（queue.Empty）。次の見回りへ
+            _quiet('app.CorrectNoteApp._poll_hotkey_queue#2')    # 空のほかの例外は今まで通り数える
         try:
             self.root.after(self.HOTKEY_POLL_MS, self._poll_hotkey_queue)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._poll_hotkey_queue#3')
 
     def _apply_border_color(self, hwnd=None):
         """
@@ -6626,7 +6875,7 @@ class CorrectNoteApp:
             ctypes.windll.dwmapi.DwmSetWindowAttribute(
                 hwnd, DWMWA_BORDER_COLOR, ctypes.byref(v), 4)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._apply_border_color#1')
 
     def _minimize_window(self):
         try:
@@ -6635,7 +6884,7 @@ class CorrectNoteApp:
             try:
                 self.root.iconify()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._minimize_window#1')
 
     def _toggle_maximized(self):
         try:
@@ -6646,7 +6895,7 @@ class CorrectNoteApp:
                 # タスクバーを隠さない（下の説明）。
                 self._clamp_zoom_to_workarea()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._toggle_maximized#1')
 
     def _clamp_zoom_to_workarea(self):
         """
@@ -6747,7 +6996,7 @@ class CorrectNoteApp:
                              SWP_NOZORDER | SWP_NOACTIVATE
                              | SWP_FRAMECHANGED)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._clamp_zoom_to_workarea#1')
 
     def _start_window_drag(self, event=None):
         """
@@ -6893,7 +7142,7 @@ class CorrectNoteApp:
             if self.root.state() == 'zoomed':
                 return False   # 最大化中は動かさない
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._os_window_move#1')
         try:
             import ctypes
             u32 = ctypes.windll.user32
@@ -6995,7 +7244,7 @@ class CorrectNoteApp:
                     if set_pos(hwnd, None, int(x), int(y), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE):
                         return
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._move_root#1')
         self.root.geometry(f'+{int(x)}+{int(y)}')
 
     def _redraw_window_now(self):
@@ -7013,7 +7262,7 @@ class CorrectNoteApp:
                              RDW_INVALIDATE | RDW_ALLCHILDREN
                              | RDW_UPDATENOW)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._redraw_window_now#1')
 
     def _end_window_drag(self, event=None):
         # 最後の座標がafter_idle待ちでも、ボタンを放した位置まで動かす。
@@ -7026,7 +7275,7 @@ class CorrectNoteApp:
         try:
             self.root.update_idletasks()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._end_window_drag#1')
         self._redraw_window_now()
 
     def _apply_titlebar_visibility(self, hide=None):
@@ -7048,7 +7297,7 @@ class CorrectNoteApp:
                 else:
                     ctrl.pack_forget()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_titlebar_visibility#1')
         if sys.platform != 'win32':
             return
         try:
@@ -7080,7 +7329,7 @@ class CorrectNoteApp:
             # 起動時と同じ入口を通し、タスクバーと Alt+Tab を揃える。
             self._set_window_icons_win32()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._apply_titlebar_visibility#2')
 
     def _on_toggle_hide_titlebar(self):
         v = bool(self.hide_titlebar_var.get())
@@ -7088,7 +7337,7 @@ class CorrectNoteApp:
             self.settings.set('hide_titlebar', v)
             self.settings.save()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_toggle_hide_titlebar#1')
         self._apply_titlebar_visibility(v)
 
     def _apply_titlebar_theme(self, dark):
@@ -7149,7 +7398,7 @@ class CorrectNoteApp:
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
                 | SWP_FRAMECHANGED)
         except Exception:
-            pass    # 非対応の Windows バージョン等。失敗しても致命的ではない
+            _quiet('app.CorrectNoteApp._apply_titlebar_theme#1')    # 非対応の Windows バージョン等。失敗しても致命的ではない
 
     def _on_choose_language(self):
         lang = self.language_var.get()
@@ -7162,7 +7411,7 @@ class CorrectNoteApp:
                 try:
                     redo()
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._on_choose_language#1')
 
     def _on_toggle_dark_mode(self):
         """「ダークモード」は、ライト系とダーク系の配色を行き来する
@@ -7220,7 +7469,7 @@ class CorrectNoteApp:
             try:
                 guides.restore()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_theme#1')
         # **名簿（`_PALETTE_KEYS`）から回す**（項目48-IF・2026-08-21）。
         #
         # ここは以前、色の名前を左辺・右辺に**手で並べて**いた。
@@ -7278,7 +7527,7 @@ class CorrectNoteApp:
                               activebackground=ACCENT,
                               activeforeground=PANEL)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._apply_theme#2')
         for menu in (getattr(self, '_menus', []) if menus else ()):
             try:
                 menu.configure(bg=PANEL, fg=INK,
@@ -7290,7 +7539,7 @@ class CorrectNoteApp:
                               # 沈んで読めないので、こちらも指定する。
                               disabledforeground=MUTED)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_theme#3')
             # チェック項目の「オン」を示す色（selectcolor）は
             # configure() では拾えない。widget 自体の option ではなく
             # エントリごとの option のため、個別にやり直す必要がある。
@@ -7306,7 +7555,7 @@ class CorrectNoteApp:
                         if menu.type(i) in ('checkbutton', 'radiobutton'):
                             menu.entryconfigure(i, selectcolor=ACCENT)
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp._apply_theme#4')
 
 
         # タグの色は部品の option ではないので、個別に設定し直す
@@ -7334,26 +7583,26 @@ class CorrectNoteApp:
             self._configure_whitespace_tags()
             self._configure_end_rule_tag()      # 終端の罫線（項目48-IM）
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._apply_theme#5')
         for window in getattr(self, '_backup_windows', ()):
             try:
                 if window.window.winfo_exists():
                     window.refresh_find_colors()      # the search bar's hits (backup_view)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_theme#6')
         self.editor.config(selectbackground=EDITOR_SEL_BG,
                            selectforeground=INK)
         for window in list(getattr(self, '_doc_windows', ())):
             try:
                 window.restyle()                      # second windows take the memo's colours (doc_window)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_theme#7')
         _toc = getattr(self, '_title_toc', None)
         if _toc is not None:
             try:
                 _toc.restyle()                        # タイトルと目次の色（目次の青も地に合わせて選び直す・2026-11-15）
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_theme#8')
         if getattr(self, '_quote_mode_shown', False):
             self._show_quote_mode(True)     # 引用モードのボタンと地を、新しい配色で
         bulk = getattr(self, '_bulk_insert', None)
@@ -7372,7 +7621,7 @@ class CorrectNoteApp:
                 qt.tag_configure('autofixed', foreground=FIXED_FG)
                 qt.tag_configure('autochosen', foreground=ACCENT)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_theme#9')
         self.result_view.tag_configure('sel', background=RESULT_SEL_BG)
         self.editor.tag_raise('sel')
         self.result_view.tag_raise('sel')
@@ -7394,14 +7643,14 @@ class CorrectNoteApp:
                             background=PANEL, troughcolor=BG,
                             bordercolor=RULE, arrowcolor=INK)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._apply_theme#10')
         # 全タブ検索の一覧も ttk なので style で塗り直す（開いていてもそのまま変わる）
         self._configure_all_tab_style()
 
         # 品詞の文字色はライトとダークで別に持つ（pos_font.current_colors）。
         # 印の色も欄の色から決まるので、ここで塗り直す。
         try:self._refresh_pos_font_style()
-        except Exception:pass
+        except Exception:_quiet('app.CorrectNoteApp._apply_theme#11')
 
         self._refresh_title()
 
@@ -7412,18 +7661,18 @@ class CorrectNoteApp:
                 try:
                     var.set(value)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._apply_theme#12')
         try:
             self._apply_decor()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._apply_theme#13')
         # 単語帳の見出しの色は欄の色から計算した値で、配色の値の置き換えでは拾えない
         book = getattr(self, '_word_book', None)
         if book is not None and getattr(book, 'window', None) is not None:
             try:
                 book.render()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_theme#14')
         # 品詞の色を付けていなかった配色（ダーク系の色を全部「変えない」にしているなど）から
         # 戻ったとき、その間に解析が済んだ行にも色を付ける（BoundaryColors は、色を付けない
         # 間に届いた行を、付けるようになっても自分からは塗り直さない）。
@@ -7434,10 +7683,10 @@ class CorrectNoteApp:
                 try:
                     colors.queue()
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._apply_theme#15')
 
-    def _saved_decor(self):
-        """保存してある装飾と濃さ（知らない値は既定の 波・薄い）。"""
+    def _saved_decor_half(self):
+        """保存してある（半角の）装飾と濃さ（知らない値は既定の 波・薄い）。"""
         settings = getattr(self, 'settings', None)
         decor = settings.get('decor') if settings is not None else None
         strength = settings.get('decor_strength') if settings is not None else None
@@ -7446,6 +7695,86 @@ class CorrectNoteApp:
         if strength not in appearance.STRENGTH_NAMES:
             strength = appearance.DEFAULT_STRENGTH
         return decor, strength
+
+    # 全角モード（IME が開いていて全角で打つ形・ime_watch.wide_input）と半角モードで、外見の装飾と濃さを別々に（2026-11-24
+    # うにさん「全角モードの時と半角モードの時で、外見の装飾と濃さを別々に設定できるようにする。配色は共通。半角をメニューの上に
+    # 置く。全角には、『半角と同じ』という項目も用意する」）。今までの設定（decor・decor_strength）が半角の組。全角の組は
+    # decor_full・decor_strength_full で、既定（無い・'same'）は「半角と同じ」。全角の組が半角と同じでない間だけ、
+    # IME の形を時計で見て（APPEARANCE_WIDTH_POLL_MS）、替わった時に装飾を掛け直す。CN_APPEARANCE_PER_WIDTH=0 で前の形
+    APPEARANCE_WIDTH_POLL_MS = 300
+    SAME_AS_HALF = 'same'
+
+    def _appearance_per_width(self):
+        return os.environ.get('CN_APPEARANCE_PER_WIDTH') != '0'
+
+    def _saved_decor_full(self):
+        """全角の組（それぞれ 'same' か値）。"""
+        settings = getattr(self, 'settings', None)
+        decor = settings.get('decor_full') if settings is not None else None
+        strength = settings.get('decor_strength_full') if settings is not None else None
+        decor = decor if decor in appearance.DECOR_NAMES else self.SAME_AS_HALF
+        strength = strength if strength in appearance.STRENGTH_NAMES else self.SAME_AS_HALF
+        return decor, strength
+
+    def _full_differs(self):
+        return self._appearance_per_width() and self._saved_decor_full() != (self.SAME_AS_HALF, self.SAME_AS_HALF)
+
+    def _saved_decor(self):
+        """今の装飾と濃さ。全角モードの間は全角の組（「半角と同じ」の所は半角の値）。"""
+        decor, strength = self._saved_decor_half()
+        if self._appearance_per_width() and getattr(self, '_ime_wide_now', False):
+            full_decor, full_strength = self._saved_decor_full()
+            if full_decor != self.SAME_AS_HALF:
+                decor = full_decor
+            if full_strength != self.SAME_AS_HALF:
+                strength = full_strength
+        return decor, strength
+
+    def _ime_width_tick(self):
+        """IME の形（全角・半角）を見て、替わったら装飾を掛け直す。全角の組が半角と同じ間は IME を見ない。"""
+        self._ime_width_job = None
+        if getattr(self, '_closing', False):
+            return
+        delay = self.APPEARANCE_WIDTH_POLL_MS
+        try:
+            if self._full_differs():
+                focus = self.root.focus_get()
+                if focus is not None:
+                    import ime_watch
+                    wide = ime_watch.wide_input(int(focus.winfo_id()))
+                    if wide is not None:
+                        self._set_ime_wide(bool(wide))
+            else:
+                delay = 1000
+                if getattr(self, '_ime_wide_now', False):
+                    self._ime_wide_now = False
+        except Exception:
+            _quiet('app.CorrectNoteApp._ime_width_tick#1')
+        try:
+            self._ime_width_job = self.root.after(delay, self._ime_width_tick)
+        except Exception:
+            self._ime_width_job = None
+
+    def _set_ime_wide(self, wide):
+        """全角・半角が替わった: その組の装飾・濃さに掛け直す（同じ組なら何もしない）。"""
+        before = self._saved_decor()
+        self._ime_wide_now = bool(wide)
+        if self._saved_decor() != before:
+            self._apply_decor()
+            return True
+        return False
+
+    def _choose_decor_full(self):
+        """外見の「装飾」「装飾の濃さ」の全角の組を選んだ（'same' は半角と同じ）。"""
+        decor = self.decor_full_var.get()
+        strength = self.decor_strength_full_var.get()
+        self._end_look_preview('decor')
+        decor = decor if decor in appearance.DECOR_NAMES else self.SAME_AS_HALF
+        strength = strength if strength in appearance.STRENGTH_NAMES else self.SAME_AS_HALF
+        self.settings.set('decor_full', decor)
+        self.settings.set('decor_strength_full', strength)
+        self.settings.save()
+        self._apply_decor()
 
     def _install_appearance(self):
         """本文の欄の裏の絵と、行番号の欄の模様を置く（外見の装飾）。"""
@@ -7496,7 +7825,7 @@ class CorrectNoteApp:
             try:
                 self._schedule_whitespace_paint()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_decor#1')
 
     def _split_decor_right_only(self):
         """分割表示で、左のメモ欄の装飾を消すか（_apply_decor）。"""
@@ -7524,7 +7853,7 @@ class CorrectNoteApp:
         if decor not in appearance.DECOR_NAMES or strength not in appearance.STRENGTH_NAMES:
             self._apply_decor()
             return
-        if (decor, strength) == self._saved_decor():
+        if (decor, strength) == self._saved_decor_half():
             self._apply_decor()
             return
         self.settings.set('decor', decor)
@@ -7569,7 +7898,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_other_menu_select#1')
         self._preview_look(None)
 
     def _hovered_look(self):
@@ -7599,7 +7928,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_look_hover#1')
         self._look_preview_job = self.root.after(self.LOOK_PREVIEW_MS, self._run_look_preview)
         self._ensure_look_poll()
 
@@ -7646,7 +7975,7 @@ class CorrectNoteApp:
                 else:
                     self._apply_decor(strength=value)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._preview_look#1')
 
     def _preview_theme(self, theme):
         """配色を当てる（保存しない）。試しの間は dark_mode もその配色の値にしておく
@@ -7668,7 +7997,7 @@ class CorrectNoteApp:
                 try:
                     self.root.after_cancel(job)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._end_look_preview#1')
             setattr(self, name, None)
         self._look_menu = None
         old, self._look_preview = getattr(self, '_look_preview', None), None
@@ -7683,7 +8012,7 @@ class CorrectNoteApp:
             elif kind == 'theme':
                 self._apply_decor()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._end_look_preview#2')
 
     @staticmethod
     def _restyle_widget(widget, old_to_new, menu_map=None):
@@ -7724,9 +8053,9 @@ class CorrectNoteApp:
                     try:
                         widget.configure(**{opt: new})
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp._restyle_widget#1')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._restyle_widget#2')
 
         try:
             children = widget.winfo_children()
@@ -7812,7 +8141,7 @@ class CorrectNoteApp:
                     self._detach_file_drop(
                         getattr(self, '_quick_drop_hwnds', ()))
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._show_quick_capture#1')
                 self._quick_drop_hwnds = ()
                 self._quick_win = None
                 # 欄ごと死んでいる＝マークも一緒に消えている。
@@ -7831,7 +8160,7 @@ class CorrectNoteApp:
         try:
             win.attributes('-topmost', True)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._show_quick_capture#2')
         # 最大化ボタンを消す。
         # この窓は入力量に応じて高さが伸びる小さな入力欄なので、
         # 画面いっぱいに広げる意味が無い（実機からの指定）。
@@ -7847,7 +8176,7 @@ class CorrectNoteApp:
             # 指定に従い、属性の指定はやめた。
             win.resizable(True, False)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._show_quick_capture#3')
 
         # wrap='none' を基本にし、行が伸びたらウィンドウの横幅そのものを
         # 広げる（右端に届いても折り返さない・実機からの指定）。
@@ -7957,7 +8286,7 @@ class CorrectNoteApp:
                     import paper_window as _paper_window
                     _paper_window.watch_touch_press(int(text.winfo_id()))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._show_quick_capture#4')
         import mouse_words
         mouse_words.install(self, text)
         self._install_commit_run(text)
@@ -8051,6 +8380,11 @@ class CorrectNoteApp:
         self._quick_marks = quick_marks.QuickMarks(text, lambda: LINE_NUM_PENDING)
         import ime_burst
         ime_burst.install_quick(self, win)
+        try:        # 変換中の字を簡易入力の欄にも描く（ime_self_draw）
+            import ime_self_draw
+            ime_self_draw.attach(self, win)
+        except Exception:
+            _quiet('app.CorrectNoteApp._show_quick_capture#5')
         self._focus_quick_window(win, text, incoming_mode)
         self.status.config(text='簡易入力ウィンドウを開きました')
         import quick_analysis
@@ -8125,7 +8459,7 @@ class CorrectNoteApp:
             try:
                 win.geometry(f'+{int(x)}+{int(y)}')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._place_quick_window#1')
             return
         if area:
             a_l, a_t, a_r, a_b = area
@@ -8143,11 +8477,11 @@ class CorrectNoteApp:
                 if y + h > sh:
                     y = max(0, py - h - 16)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._place_quick_window#2')
         try:
             win.geometry(f'+{int(x)}+{int(y)}')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._place_quick_window#3')
 
     @staticmethod
     def _quick_window_is_active(win):
@@ -8159,7 +8493,7 @@ class CorrectNoteApp:
                 user32.GetForegroundWindow.restype = ctypes.c_void_p
                 return (user32.GetForegroundWindow() or 0) == int(win.wm_frame(), 16)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._quick_window_is_active#1')
         try:
             focus = win.focus_get()
             return focus is not None and focus.winfo_toplevel() is win
@@ -8214,31 +8548,31 @@ class CorrectNoteApp:
         try:
             win.deiconify()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._focus_quick_window#1')
         try:
             win.lift()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._focus_quick_window#2')
         try:
             # 一瞬だけ最前面を強制すると、他アプリからの切り替えでも
             # 確実に前に出る。-topmost は元から立てているが、
             # 立て直すことで Windows に「今アクティブにせよ」と伝わる。
             win.attributes('-topmost', True)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._focus_quick_window#3')
         try:
             win.update_idletasks()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._focus_quick_window#4')
         self._bring_window_forward_win32(win)
         try:
             win.focus_force()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._focus_quick_window#5')
         try:
             text.focus_set()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._focus_quick_window#6')
         # Apply only to this dedicated input context, never to the source app.
         import quick_ime
         if incoming_mode is not None:
@@ -8257,11 +8591,11 @@ class CorrectNoteApp:
                         if not quick_ime.apply_fullwidth_mode(text.winfo_id(),incoming_mode):
                             self.status.config(text='簡易入力：IMEの全角切替を確認できませんでした')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._focus_quick_window._again#1')
         try:
             self.root.after(60, _again)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._focus_quick_window#7')
 
     def _refresh_quick_hint(self):
         """
@@ -8316,6 +8650,11 @@ class CorrectNoteApp:
     def _close_quick_capture(self):
         import ime_burst
         ime_burst.close_quick(self)
+        try:        # 窓を壊す前に手続きを外す（ime_self_draw・0xC000041D）
+            import ime_self_draw
+            ime_self_draw.detach(self, getattr(self, '_quick_win', None))
+        except Exception:
+            _quiet('app.CorrectNoteApp._close_quick_capture#1')
         self._drop_quick_topmost()
         """
         閉じる。内容をクリップボードへ入れ、同時に
@@ -8337,7 +8676,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(self._quick_after_id)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._close_quick_capture#2')
         self._quick_after_id = None
         import quick_analysis
         self._discard_widget_brackets(text_widget)
@@ -8359,7 +8698,7 @@ class CorrectNoteApp:
                     getattr(self, '_quick_himc_hwnds', ()),
                     self._quick_himc)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._close_quick_capture#3')
         self._quick_himc = None
         self._quick_himc_hwnds = ()
 
@@ -8368,7 +8707,7 @@ class CorrectNoteApp:
         try:
             self._detach_file_drop(getattr(self, '_quick_drop_hwnds', ()))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._close_quick_capture#4')
         self._revoke_text_drop('quick')            # 外からの文字の受け口も destroy の前に外す（drop_in）
         self._quick_drop_hwnds = ()
 
@@ -8378,7 +8717,7 @@ class CorrectNoteApp:
             try:
                 self._autofix_reset(w=text_widget)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._close_quick_capture#5')
         else:
             self._quick_autofix_records = []
 
@@ -8397,7 +8736,7 @@ class CorrectNoteApp:
                 self.root.clipboard_clear()
                 self.root.clipboard_append(content)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._close_quick_capture#6')
         paste = filled and bool(self.settings.get('quick_paste_back'))
         lent = None
         if paste and not to_clipboard and getattr(back, 'text_box', False):
@@ -8414,7 +8753,7 @@ class CorrectNoteApp:
         try:
             win.destroy()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._close_quick_capture#7')
         self._quick_win = None
         self._quick_text = None
         self._quick_hint_frame = None
@@ -8440,7 +8779,7 @@ class CorrectNoteApp:
             self.editor.see('insert')
             self._mark_quick_sent(start, len(content))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._close_quick_capture#8')
         self._on_change()
         if lent is not None:
             if back_given:
@@ -8502,11 +8841,11 @@ class CorrectNoteApp:
             try:
                 self.editor.tag_lower(tag, 'suspect')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._mark_quick_sent#1')
             self.editor.tag_raise('sel')
             self._refresh_list_button()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._mark_quick_sent#2')
 
     def _keep_quick_sent_listed(self, items=()):
         """箇条書きで行を分けたあとも、送った文字の色を残す（2026-10-14 うにさん
@@ -8554,7 +8893,7 @@ class CorrectNoteApp:
             try:
                 self.editor.tag_remove(t, '1.0', 'end')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._clear_quick_sent#1')
         # 次に送るときは、また1色目（緑）から始める。
         self._quick_sent_flip = 1
         self._refresh_list_button()
@@ -8685,7 +9024,7 @@ class CorrectNoteApp:
         try:
             text_widget.edit_modified(False)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_quick_modified#1')
         import ime_burst
         if ime_burst.hold_quick(self):
             return
@@ -8804,7 +9143,7 @@ class CorrectNoteApp:
             if ime_watch.composition_active(text_widget.winfo_id()):
                 return False
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._apply_quick_autofix#1')
         if getattr(self, '_quick_autofix_rounds', 0) \
                 >= self.AUTOFIX_MAX_ROUNDS:
             return False
@@ -9084,7 +9423,7 @@ class CorrectNoteApp:
         try:
             text_widget.update_idletasks()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._adjust_quick_size#1')
         n_display = self._displaylines_between(text_widget, '1.0', 'end')
         if n_display <= 0:
             n_display = len(lines)
@@ -9100,7 +9439,7 @@ class CorrectNoteApp:
             linespace = max(1, int(font.metrics('linespace')))
             n_display = max(n_display, -(-int(got or 0) // linespace))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._adjust_quick_size#2')
         n_lines = max(self.QUICK_MIN_LINES,
                       min(n_display, self.QUICK_MAX_LINES))
         try:
@@ -9108,7 +9447,7 @@ class CorrectNoteApp:
                 text_widget.configure(height=n_lines)
                 size_changed = True
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._adjust_quick_size#3')
         # 大きさが変わったら、位置を保ったまま要求寸法へ合わせ直す。
         # 一度でも geometry で外形が決まると（位置指定・手動リサイズ）、
         # 中の Text の width/height を変えても窓は広がらない
@@ -9120,7 +9459,7 @@ class CorrectNoteApp:
                 # Resetting geometry then reusing stale winfo_x/y could jump back.
                 win.geometry(f'{win.winfo_reqwidth()}x{win.winfo_reqheight()}')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._adjust_quick_size#4')
             self._keep_quick_above_bottom(win)
         # 全部が入る高さなら、上へ送られたままにしない（広げる前に Tk が
         # カーソルを見せようとして送った分を戻す）。
@@ -9130,7 +9469,7 @@ class CorrectNoteApp:
                 if text_widget.yview()[0] > 0:
                     text_widget.yview_moveto(0)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._adjust_quick_size#5')
 
     def _keep_quick_above_bottom(self, win):
         """伸びた簡易入力の窓が作業領域の下へはみ出したら、窓ごと上へ動かす（上端は越えない）。
@@ -9149,7 +9488,7 @@ class CorrectNoteApp:
             if top != y:
                 win.geometry(f'+{x}+{top}')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._keep_quick_above_bottom#1')
 
     def _quick_unit_under_pointer(self, event):
         text_widget = self._quick_text
@@ -9190,7 +9529,7 @@ class CorrectNoteApp:
                                 f"{row}.0+{unit['start']}c",
                                 f"{row}.0+{unit['end']}c")
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_quick_motion#1')
 
     def _on_quick_leave(self, event=None):
         text_widget = getattr(self, '_quick_text', None)
@@ -9199,7 +9538,7 @@ class CorrectNoteApp:
         try:
             text_widget.tag_remove('hover', '1.0', 'end')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_quick_leave#1')
 
     def _on_quick_right_click(self, event):
         """
@@ -9250,12 +9589,13 @@ class CorrectNoteApp:
                     unit = make_range_unit(line_text, self._quick_units[i],
                                            col1, col2)
                     if unit is not None:
-                        self._open_quick_dropdown(event, row1, unit)
+                        # 一覧の中身を子に尋ねる: 右クリックと同じ入口（子の本体の行を取り消さない・CN_DROPDOWN_ASK_NO_SUPERSEDE）
+                        self._open_candidates_soon(self._quick_text, lambda e=event, r=row1, u=unit: self._open_quick_dropdown(e, r, u))
                         return 'break'
             try:
                 text_widget.tag_remove('sel', '1.0', 'end')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_quick_right_click#1')
 
         hit = self._quick_unit_under_pointer(event)
         if hit is None:
@@ -9263,7 +9603,7 @@ class CorrectNoteApp:
         row, unit = hit
         if not unit.get('text', '').strip():
             return 'break'
-        self._open_quick_dropdown(event, row, unit)
+        self._open_candidates_soon(self._quick_text, lambda e=event, r=row, u=unit: self._open_quick_dropdown(e, r, u))
         return 'break'
 
     def _unit_surroundings(self, unit, units=None):
@@ -9550,7 +9890,7 @@ class CorrectNoteApp:
         items.extend(self._analysis_items(row, unit, src_line=_src,
                                           recorded=_why))
 
-        if len(items) <= 1:
+        if len(items) <= 1 and not getattr(self, '_dropdown_add_waiting', False):
             self.status.config(
                 text=f'「{unit["text"]}」の候補は見つかりませんでした')
             return
@@ -9565,8 +9905,14 @@ class CorrectNoteApp:
         except Exception:
             x, y = event.x_root, event.y_root + 12
         self._close_dropdown()
-        self._make_dropdown(items, x, y, parent=self._quick_win,
-                            topmost=True)
+        self._dropdown_keys_for = ('quick', row, unit['start'], unit['end'])
+        self._dropdown_reconvert = True
+        try:
+            self._make_dropdown(items, x, y, parent=self._quick_win,
+                                topmost=True)
+        finally:
+            self._dropdown_reconvert = False
+            self._dropdown_keys_for = None
         self._keep_candidate_highlight(self._quick_text, row, unit)
 
     def _quick_choose_word(self, row, unit, cand):
@@ -9717,7 +10063,7 @@ class CorrectNoteApp:
         try:
             self._queue_tab_reveal()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._switch_to_first_tab#1')
 
     def _on_tab_right_press(self, event, index):
         """タブを右クリック。一覧を出す（項目48-TQ）。"""
@@ -9848,8 +10194,20 @@ class CorrectNoteApp:
             others = [w['close'].winfo_reqwidth() + 3 for w in cache]
             plus = self._tab_plus.winfo_reqwidth() if getattr(self, '_tab_plus', None) is not None else 0
 
+            # 同じ字の幅は1回だけ測る（下げて探すたびに全部のタブを測り直していた・1回最長125ms・2026-12-01・
+            # CN_TAB_FIT_MEASURE_MEMO・試験 tests_tab_fit_measure_memo_20261201）
+            memo = {} if os.environ.get('CN_TAB_FIT_MEASURE_MEMO') != '0' else None
+
+            def measure(text):
+                if memo is None:
+                    return font.measure(text)
+                got = memo.get(text)
+                if got is None:
+                    got = memo[text] = font.measure(text)
+                return got
+
             def width_of(shown):
-                return plus + sum(font.measure(m + s) + pad + o for m, s, o in zip(marks, shown, others))
+                return plus + sum(measure(m + s) + pad + o for m, s, o in zip(marks, shown, others))
             limit = tab_label.fit_limit(names, width_of, available)
         except Exception:
             return
@@ -9875,23 +10233,26 @@ class CorrectNoteApp:
         if cache is not None and len(cache) == len(tabs):
             try:
                 bar.configure(bg=BG)
+                # 変わった所だけ掛ける（2026-12-02・タブを替える1回で全部のタブの部品を configure し直していた・
+                # CN_TAB_BAR_ONLY_CHANGED=0 で前の形・試験 tests_tab_bar_only_changed_20261202）
+                _cfg = _configure_changed if os.environ.get('CN_TAB_BAR_ONLY_CHANGED') != '0' else (lambda w, **o: w.configure(**o))
                 for i, tab in enumerate(tabs):
                     w = cache[i]
                     active = (i == active_i)
                     bg = PANEL if active else BG
                     fg = INK if active else MUTED
-                    w['frame'].configure(bg=bg)
-                    w['line'].configure(bg=ACCENT if active else bg)
-                    w['label'].configure(
+                    _cfg(w['frame'], bg=bg)
+                    _cfg(w['line'], bg=ACCENT if active else bg)
+                    _cfg(w['label'],
                         text=self._tab_label_text(tab, active),
                         bg=bg, fg=fg)
                     try:      # タブの名の絵文字を色付きで（選んだタブの地の色で描き直す・2026-11-21）
                         import emoji_widgets as _emoji_widgets
                         _emoji_widgets.label(w['label'])
                     except Exception:
-                        pass
-                    w['close'].configure(bg=bg, fg=fg)
-                self._tab_plus.configure(bg=BG, fg=MUTED)
+                        _quiet('app.CorrectNoteApp._refresh_tab_bar#1')
+                    _cfg(w['close'], bg=bg, fg=fg)
+                _cfg(self._tab_plus, bg=BG, fg=MUTED)
                 _wc = getattr(self, '_win_controls', None)
                 if _wc is not None:
                     _wc.configure(bg=PANEL)
@@ -9901,7 +10262,7 @@ class CorrectNoteApp:
                 self._queue_tab_fit()
                 return
             except Exception:
-                pass    # 壊れていたら作り直しに落ちる
+                _quiet('app.CorrectNoteApp._refresh_tab_bar#2')    # 壊れていたら作り直しに落ちる
         self._rebuild_tab_bar(tabs, active_i)
 
     TAB_ACTIVE_LINE = 3
@@ -9934,7 +10295,7 @@ class CorrectNoteApp:
                 import emoji_widgets as _emoji_widgets
                 _emoji_widgets.label(lb)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._rebuild_tab_bar#1')
             lb.bind('<Button-1>', lambda e, k=i: self._switch_tab(k))
             # 中クリックで閉じる（ブラウザ・メモ帳と同じ）
             lb.bind('<Button-2>', lambda e, k=i: self._close_tab(k))
@@ -10104,7 +10465,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_tab_drag_end#1')
         if drag and drag.get('moved'):
             self._schedule_session_save()
             self._tab_dropped_until = time.monotonic() + self.TAB_DROP_QUIET_S
@@ -10114,7 +10475,7 @@ class CorrectNoteApp:
                 try:
                     self.root.after_cancel(job)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._on_tab_drag_end#2')
             self._tab_reveal_tries = 0
             self._reveal_active_tab(nearest=True)
         elif drag:
@@ -10127,7 +10488,7 @@ class CorrectNoteApp:
             import auto_candidates as _auto_candidates
             _auto_candidates.settle(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._load_active_tab#1')
         for window in list(getattr(self, '_doc_windows', ())):
             if window.mode == 'peer' and window.tab is not self.session.current():
                 window.detach()             # before the memo shows the other tab
@@ -10161,7 +10522,7 @@ class CorrectNoteApp:
         try:
             self._refresh_tab_bar()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._doc_window_edited#1')
         self._schedule_session_save()
 
     def _close_doc_windows(self, only_gone=False):
@@ -10212,7 +10573,7 @@ class CorrectNoteApp:
             if self.status.cget('text').startswith(('解析中…', '表示準備中…')):
                 self.status.config(text='')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._load_active_tab_core#1')
         for widget in (self.editor, self.result_view):
             widget._line_selection = None
         tab = self.session.current() or new_tab()
@@ -10271,9 +10632,16 @@ class CorrectNoteApp:
             self.bookmarks.difference_update(_bad)
         try:
             self.editor.mark_set('insert', _stable_text_index(self.editor, tab.get('cursor', '1.0')))
-            self.editor.see('insert')
+            # 見える所はすぐ下で控えた一番上の行（yview）に合わせ直すので、カーソルまでの見せ（see）は要らない。see はカーソルまでの
+            # 行の組み立てを今すぐ行わせ、千行のタブで1回約0.1秒かかっていた（2026-12-02・CN_TAB_SKIP_SEE=0 で前の形・
+            # 試験 tests_tab_skip_see_20261202）
+            # 一番上の行の控えが無く割合だけのタブは see を残す: 割合の位置は、see で測った行の高さで変わる（省くと5行ずれた・
+            # 2026-12-03・R-20261203-01）
+            if (os.environ.get('CN_TAB_SKIP_SEE') == '0'
+                    or (int(tab.get('top') or 0) <= 1 and float(tab.get('scroll', 0.0) or 0.0) > 0)):
+                self.editor.see('insert')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._load_active_tab_core#2')
         try:
             _top0 = int(tab.get('top') or 0)
             if _top0 > 1:
@@ -10282,13 +10650,17 @@ class CorrectNoteApp:
             else:
                 self.editor.yview_moveto(float(tab.get('scroll', 0.0) or 0.0))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._load_active_tab_core#3')
+            try:
+                self.editor.see('insert')      # 一番上の行に合わせられなかった時だけ、前の形どおりカーソルを見せる
+            except Exception:
+                _quiet('app.CorrectNoteApp._load_active_tab_core#3b')
         if _paint_hold is not None:
             _paint_hold.hold_visible = 0.0
             try:
                 _paint_hold._paint_visible_now()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._load_active_tab_core#4')
         try:
             self._pending_scroll_applied = self.editor.yview()[0]
         except Exception:
@@ -10304,7 +10676,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_idle(self._restore_pending_scroll)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._load_active_tab_core#5')
         self.editor.edit_reset()
         if tab_undo is not None:
             tab_undo.enter(tab)
@@ -10314,19 +10686,19 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(self._after_id)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._load_active_tab_core#6')
             self._after_id = None
         if self._learn_after_id:
             try:
                 self.root.after_cancel(self._learn_after_id)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._load_active_tab_core#7')
             self._learn_after_id = None
         if getattr(self, '_imethod_after_id', None):
             try:
                 self.root.after_cancel(self._imethod_after_id)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._load_active_tab_core#8')
             self._imethod_after_id = None
         try:
             _fg_text = getattr(self, '_analyze_text', '') or ''
@@ -10342,10 +10714,23 @@ class CorrectNoteApp:
                     _parked = self._fg_parked = {}
                 _parked[_fg_owner] = {'lines': _fg_lines, 'results': _fg_res, 'todo': _fg_todo[_fg_pos:], 'work': getattr(self, '_analyze_work', None), 'dependencies':getattr(self,'_analyze_dependencies',None), 'ctx':getattr(self,'_analyze_ctx',None), 'readings':getattr(self,'_analyze_readings',()), 'calculations':getattr(self,'_analyze_calculations',())}
                 _u, _su = previous_units
-                _parked[_fg_owner].update(units=dict(_u), suspect=dict(_su),
-                    prepared=dict(context=getattr(self, '_analyze_ctx', {}),
-                        attested=dict(getattr(self, '_attested_surfaces', {})),
-                        words=dict(getattr(self, '_line_words_cache', {}))))
+                _saved_whole = (tab_analysis._registry(self).get(_fg_owner)
+                                if os.environ.get('CN_FG_PARK_SHARE') != '0' and tab_analysis.saved_whole(
+                                    self, _fg_key, _fg_owner, getattr(self, '_analyze_dependencies', None),
+                                    tuple(getattr(self, '_analyze_readings', ())),
+                                    tuple(getattr(self, '_analyze_calculations', ()))) else None)
+                if _saved_whole is not None:
+                    # 全部済んで控えにある: 単位・語の表は控えの物を分け合う（写しを作らない・読むだけ。CN_FG_PARK_SHARE・
+                    # 2026-12-01 本体の私用メモリ）。attested は本体が書き足す物なので今まで通り写す
+                    _parked[_fg_owner].update(units=_saved_whole['units'], suspect=_saved_whole['suspect'],
+                        prepared=dict(context=getattr(self, '_analyze_ctx', {}),
+                            attested=dict(getattr(self, '_attested_surfaces', {})),
+                            words=_saved_whole['prepared']['words']))
+                else:
+                    _parked[_fg_owner].update(units=dict(_u), suspect=dict(_su),
+                        prepared=dict(context=getattr(self, '_analyze_ctx', {}),
+                            attested=dict(getattr(self, '_attested_surfaces', {})),
+                            words=dict(getattr(self, '_line_words_cache', {}))))
                 # A completed analysis is still the differential base when
                 # an edit's debounce has not run before leaving this tab.
                 display = getattr(self, '_display_state', None)
@@ -10367,23 +10752,30 @@ class CorrectNoteApp:
                             if _owner != _fg_owner:
                                 _parked.pop(_owner, None)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._load_active_tab_core#9')
                 _kl = _fg_key.split('\n')
                 old_units, old_suspect = previous_units
-                tab_analysis.park_background(self, dict(text=_fg_key, lines=_kl,
-                    results=[_fg_res[i] if i < len(_fg_res) and _fg_res[i]
-                             and not _fg_res[i].get('pending') and not _fg_res[i].get('analysis_error') else None for i in range(len(_kl))],
-                    pos=0, ctx=getattr(self, '_analyze_ctx', None),
-                    owner=getattr(self, '_analyze_work', (None,))[0],
-                    work_epoch=getattr(self, '_work_epoch', 0),
-                    dependencies=getattr(self, '_analyze_dependencies', None),
-                    readings=tuple(getattr(self, '_analyze_readings', ())),
-                    calculations=tuple(getattr(self, '_analyze_calculations', ())),
-                    units=dict(old_units), suspect_units=dict(old_suspect),
-                    words=dict(getattr(self, '_line_words_cache', {})),
-                    attested=dict(getattr(self, '_attested_surfaces', {}))))
+                _whole = tab_analysis.saved_whole(self, _fg_key, _fg_owner, getattr(self, '_analyze_dependencies', None),
+                                                  tuple(getattr(self, '_analyze_readings', ())),
+                                                  tuple(getattr(self, '_analyze_calculations', ())))
+                if _whole:
+                    # 全部済んで控えにある: 裏の休みには入れない（同じ中身の二重持ち・CN_PARK_COMPLETED_ONCE・2026-12-01）
+                    (getattr(self, '_bg_parked', None) or {}).pop(_fg_owner, None)
+                else:
+                    tab_analysis.park_background(self, dict(text=_fg_key, lines=_kl,
+                        results=[_fg_res[i] if i < len(_fg_res) and _fg_res[i]
+                                 and not _fg_res[i].get('pending') and not _fg_res[i].get('analysis_error') else None for i in range(len(_kl))],
+                        pos=0, ctx=getattr(self, '_analyze_ctx', None),
+                        owner=getattr(self, '_analyze_work', (None,))[0],
+                        work_epoch=getattr(self, '_work_epoch', 0),
+                        dependencies=getattr(self, '_analyze_dependencies', None),
+                        readings=tuple(getattr(self, '_analyze_readings', ())),
+                        calculations=tuple(getattr(self, '_analyze_calculations', ())),
+                        units=dict(old_units), suspect_units=dict(old_suspect),
+                        words=dict(getattr(self, '_line_words_cache', {})),
+                        attested=dict(getattr(self, '_attested_surfaces', {}))))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._load_active_tab_core#10')
         self.line_results = [self._blank_result(line) for line in self.editor_source_text().split('\n')]
         self.line_units=[];self.line_texts=[]
         ui_projection.restore_tab(self, self.editor_source_text())
@@ -10396,7 +10788,7 @@ class CorrectNoteApp:
         try:
             self._schedule_whitespace_paint(delay=1)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._load_active_tab_core#11')
         import split_right_later
         if not initial:
             if not self._find_follow_tab():
@@ -10410,8 +10802,14 @@ class CorrectNoteApp:
                     and self._use_analysis_cache(text, text.split('\n'))):
                     self._tab_warming = False
                 else:
+                    # 離れる前に済んでいた行は、解析の再開を待たずにすぐ戻す（2026-11-30・tab_analysis.finished_rows_now・
+                    # CN_TAB_ROWS_NOW=0 で前の形・tests_tab_rows_now_20261130）。再開は今まで通り後回し
+                    try:
+                        tab_analysis.finished_rows_now(self, text, text.split('\n'), self.line_results)
+                    except Exception:
+                        _quiet('app.CorrectNoteApp._load_active_tab_core#rows_now')
                     self._refresh_after_analysis(learn=False)
-                    self._tab_analysis_job = self.root.after_idle(self._resume_tab_analysis)
+                    self._tab_analysis_job = self._queue_tab_resume()
             finally:
                 split_right_later.disarm(self)
         elif not self._layout_is_unified():
@@ -10516,6 +10914,14 @@ class CorrectNoteApp:
         return (self._window_dragging()
                 or time.monotonic() < getattr(self, '_view_change_until', 0.0))
 
+    def _queue_tab_resume(self):
+        """タブを切り替えた後の解析の再開を頼む。時計の頼み（after 1ms）で出す（2026-11-26・応答の待ち時間）。暇の頼み
+        （after_idle）だと、分割の表示で右を後から描く中の行そろえ（update_idletasks）がその場で回し、右の描き直しと
+        解析の再開が1回の仕事になって2万行のタブで 0.7 秒止まった。答えは同じ。CN_TAB_RESUME_TIMER=0 で前の形"""
+        if os.environ.get('CN_TAB_RESUME_TIMER') == '0':
+            return self.root.after_idle(self._resume_tab_analysis)
+        return self.root.after(1, self._resume_tab_analysis)
+
     def _resume_tab_analysis(self):
         self._tab_analysis_job = None
         if self._window_dragging():
@@ -10552,8 +10958,18 @@ class CorrectNoteApp:
         cur = max(0, min(sess.active, len(sess.tabs) - 1))
         if index == cur:
             return
+        try:
+            import analysis_trace_log
+            analysis_trace_log.note('tab_switch', frm=cur, to=index)     # 解析の記録（印がある時だけ・番号だけ）
+        except Exception:
+            pass
         self._forget_bracket_cycle()
         self._clear_copy_emphasis()
+        try:        # 子の合間を待っている一覧・先に出した一覧は、前のタブの物なので閉じる（2026-11-28・CN_DROPDOWN_ASK_NO_SUPERSEDE）
+            import f5_async
+            f5_async.drop_for_switch(self)
+        except Exception:
+            _quiet('app.CorrectNoteApp._switch_tab#f5_wait')
         self._capture_session()
         # 切り替えた時刻（見えていない行の重い塗りを、続けて切り替えている間は待たせる）
         self._tab_switched_at = time.monotonic()
@@ -10580,6 +10996,8 @@ class CorrectNoteApp:
                 return
         need_reload = sess.remove_tab(index)
         tab_analysis.forget_closed(self)
+        if os.environ.get('CN_CACHE_DROP_CLOSED') != '0':
+            self._analysis_autosaved_rows = None     # 次の見回りで、閉じたタブの分を外して控えを書き直す
         self._close_doc_windows(only_gone=True)    # its second window goes with it
         if need_reload:
             self._load_active_tab()
@@ -10943,6 +11361,18 @@ class CorrectNoteApp:
             variable=self.input_method_auto_var,
             command=self._on_toggle_input_method_auto,
             selectcolor=ACCENT)
+        # ローマ字の読み方（nn など）を IME に合わせる（2026-11-27 うにさん「nn を IME に合わせる設定を作る」・romaji_ime）
+        if os.environ.get('CN_ROMAJI_IME_SETTING') != '0':
+            import romaji_ime
+            m_romaji = tk.Menu(m_view, tearoff=0)
+            self.romaji_ime_var = tk.StringVar(value=self.settings.get('romaji_ime'))
+            for key in romaji_ime.CHOICES:
+                m_romaji.add_radiobutton(
+                    label=romaji_ime.LABELS[key], value=key,
+                    variable=self.romaji_ime_var,
+                    command=self._on_choose_romaji_ime,
+                    selectcolor=ACCENT)
+            m_view.add_cascade(label=romaji_ime.MENU_LABEL, menu=m_romaji)
         # --- キーボードの配列と形（項目48-KB・2026-10-14）---
         # うにさんの指定「オプションにキーボード配列を追加して、QWERTY以外や、
         # 他に配列が変わるもの、左右で分割されたキーボードなどの選択を
@@ -11143,9 +11573,12 @@ class CorrectNoteApp:
             m_theme.add_radiobutton(label=appearance.THEME_NAMES[key], value=key,
                 variable=self.theme_var, command=self._choose_theme,
                 selectcolor=ACCENT)
-        decor, strength = self._saved_decor()
+        decor, strength = self._saved_decor_half()
+        per_width = self._appearance_per_width()
         m_decor = tk.Menu(m_look, tearoff=0)
         self.decor_var = tk.StringVar(value=decor)
+        if per_width:
+            m_decor.add_command(label='半角', state='disabled')     # 半角の組が上（CN_APPEARANCE_PER_WIDTH）
         for key in appearance.DECOR_ORDER:
             m_decor.add_radiobutton(label=appearance.DECOR_NAMES[key], value=key,
                 variable=self.decor_var, command=self._choose_decor,
@@ -11154,10 +11587,26 @@ class CorrectNoteApp:
                 m_decor.add_separator()
         m_strength = tk.Menu(m_look, tearoff=0)
         self.decor_strength_var = tk.StringVar(value=strength)
+        if per_width:
+            m_strength.add_command(label='半角', state='disabled')
         for key in appearance.STRENGTH_ORDER:
             m_strength.add_radiobutton(label=appearance.STRENGTH_NAMES[key], value=key,
                 variable=self.decor_strength_var, command=self._choose_decor,
                 selectcolor=ACCENT)
+        if per_width:
+            full_decor, full_strength = self._saved_decor_full()
+            self.decor_full_var = tk.StringVar(value=full_decor)
+            self.decor_strength_full_var = tk.StringVar(value=full_strength)
+            for menu, var, order, names in ((m_decor, self.decor_full_var, appearance.DECOR_ORDER, appearance.DECOR_NAMES),
+                                            (m_strength, self.decor_strength_full_var, appearance.STRENGTH_ORDER,
+                                             appearance.STRENGTH_NAMES)):
+                menu.add_separator()
+                menu.add_command(label='全角', state='disabled')
+                menu.add_radiobutton(label='半角と同じ', value=self.SAME_AS_HALF, variable=var,
+                                     command=self._choose_decor_full, selectcolor=ACCENT)
+                for key in order:
+                    menu.add_radiobutton(label=names[key], value=key, variable=var,
+                                         command=self._choose_decor_full, selectcolor=ACCENT)
         m_look.add_cascade(label='配色', menu=m_theme)
         m_look.add_cascade(label='装飾', menu=m_decor)
         m_look.add_cascade(label='装飾の濃さ', menu=m_strength)
@@ -11497,7 +11946,7 @@ class CorrectNoteApp:
         if formatter is None:return 'break'
         formatter.toggle(key)
         try:self.editor.focus_set()
-        except Exception:pass
+        except Exception:_quiet('app.CorrectNoteApp._toggle_text_format#1')
         return 'break'
 
     def _mirror_text_format(self):
@@ -11507,7 +11956,7 @@ class CorrectNoteApp:
         target=getattr(getattr(self,'result_view',None),'_correctnote_text_format',None)
         if source is None or target is None:return
         try:source.mirror_to(target)
-        except Exception:pass
+        except Exception:_quiet('app.CorrectNoteApp._mirror_text_format#1')
 
     def _queue_text_format_mirror(self):
         if getattr(self,'_text_format_mirror_job',None) is not None:return
@@ -11895,7 +12344,7 @@ class CorrectNoteApp:
             try:
                 self.settings.save()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp.open_font_dialog.favorites_changed#1')
         picker = FontList(form, families, list(self.settings.get('font_favorites') or []),
                           family_names.get(family.casefold(), family),
                           on_select=lambda name: (family_var.set(name), apply()), on_favorites=favorites_changed,
@@ -12067,6 +12516,8 @@ class CorrectNoteApp:
         self._tab_wheel_last_step = (None if last is None else
                                      (last[0], last[1], last[2] if len(last) > 2 else None, True))
         self._tab_wheel_remainder = 0
+        # 押し直した時刻（押し直した後の逆向きは、前のタブ替えでなく、押し直してからの間合いで見る・CN_TAB_WHEEL_FROM_PRESS）
+        self._tab_wheel_pressed_at = (time.perf_counter(), int(getattr(event, 'time', 0) or 0) & 0xffffffff)
 
     def _tab_wheel(self, event, over_tabs=False, delta=None):
         """Right-held wheel or the tab strip uses the existing tab switch."""
@@ -12114,6 +12565,20 @@ class CorrectNoteApp:
         last = getattr(self, '_tab_wheel_last_step', None)
         if last is not None and len(last) > 3 and last[3] and last[1] == direction:
             last = None         # a fresh press: the same direction does not wait
+        if (last is not None and len(last) > 3 and last[3] and os.environ.get('CN_TAB_WHEEL_FROM_PRESS') != '0'):
+            # 押し直した後の逆向き: 押し直してから REVERSE_MS 以上たってからのホイールは、人がもう一度回した物（跳ね返りは
+            # 押し直した直後だけ）。前のタブ替えの壁時計と比べると、間の処理（タブ替え・解析）の長さで判定が変わった
+            # （2026-11-28・tests_gui_tab_wheel の lost_release_first_direction が5回中4回落ちた）。押した・回した時の知らせの
+            # 時刻が両方あればその差、無ければ処理した時の時計の差。CN_TAB_WHEEL_FROM_PRESS=0 で前の形
+            pressed = getattr(self, '_tab_wheel_pressed_at', None)
+            if pressed is not None:
+                since = time.perf_counter() - pressed[0]      # 押し直してからの時計（壁時計の作り物・遅れと別に）
+                if pressed[1] and event_time:
+                    message_ms = (event_time - pressed[1]) & 0xffffffff
+                    if message_ms < 60000:
+                        since = message_ms / 1000.0
+                if since >= self.TAB_WHEEL_REVERSE_MS / 1000.0:
+                    last = None
         if last is not None:
             interval = (self.TAB_WHEEL_SAME_MS if last[1] == direction
                         else self.TAB_WHEEL_REVERSE_MS) / 1000.0
@@ -12179,7 +12644,7 @@ class CorrectNoteApp:
                 full=self._tab_full_name(tabs[index])
                 if tab_label.text_width(full)>self._tab_char_limit:hint=f'{full}　｜　{hint}'
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._tab_hover_hint#1')
         self._toolbar_hover_hint(event,active,hint)
 
     def _bookmark_hover_hint(self, event, active):
@@ -12278,7 +12743,7 @@ class CorrectNoteApp:
                                    % (HOTKEY_LABELS['wordbook'], why))
                 self._queue_status_visibility()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._check_word_book_hotkey#1')
 
     def _toggle_word_book(self):
         # 別のアプリが前面のままボタンを押されたら、本体を前に出さずに開き、前面をそのアプリへ
@@ -12374,7 +12839,7 @@ class CorrectNoteApp:
         try:
             widget.focus_set()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._reconvert_from_button#1')
         from types import SimpleNamespace
         return self._on_f2_candidates(SimpleNamespace(widget=widget, keysym=self.CANDIDATE_KEY, char='',
                                                       state=0, keycode=0))
@@ -12832,7 +13297,16 @@ class CorrectNoteApp:
                 for _pane in (self.editor, self.result_view):
                     _paper_window.attach_text_touch(int(_pane.winfo_id()))
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._build_ui#1')
+        # タッチの1本指で上下になぞった時は、範囲選択を始めない・広げない（2026-11-26 うにさん「スクロールはしたが、同時に
+        # 範囲選択してしまう」・Tk が自分で見に行く指先の位置から作る <B1-Motion> を既定の束縛へ渡さない）。
+        # CN_TOUCH_SCROLL_NO_SELECT=0 で前の形
+        try:
+            import touch_select_guard as _touch_select_guard
+            for _pane in (self.editor, self.result_view):
+                _touch_select_guard.install(_pane)
+        except Exception:
+            _quiet('app.CorrectNoteApp._build_ui#touch_select_guard')
         # 本文の欄・補正欄は折り返すので、横にずれる理由が無い。ただ、折り返さない長い行（4,000字を超える行など・
         # text_links が画面の幅で切って見せる）の行末へカーソルを置いて見せると、Tk が欄を横へ送り、どの行も1字目が
         # 隠れた（起動の時はカーソルを戻して見せるので毎回・2026-11-17 うにさん「起動時、1文字目の表示が消えています」）。
@@ -12867,7 +13341,7 @@ class CorrectNoteApp:
             import choice_undo
             choice_undo.install(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._build_ui#2')
         self.result_view.bind('<Button-3>', self._on_result_press)
         # 俯瞰は**補正欄からも入れる**（学び22——片方だけに置くと、
         # そちらを迂回する。分割レイアウトでは補正欄を見ている
@@ -12909,19 +13383,19 @@ class CorrectNoteApp:
             import drag_move as _drag_move
             _drag_move.install(self, self.editor)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._build_ui#3')
         # 俯瞰の速い形の分身を、起動の少し後に前もって作る（overview_fast・2026-11-20）
         try:
             import overview_fast as _overview_fast
             self.root.after(4000, lambda: _overview_fast.install(self).prepare())
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._build_ui#4')
         # 行の末尾で候補を自動で出す・オンマウスで候補を出す（auto_candidates・2026-11-21 うにさん・どちらも既定オン）
         try:
             import auto_candidates as _auto_candidates
             _auto_candidates.install(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._build_ui#5')
         # スクロールの記録（既定は入り・CN_SCROLL_TRACE=0 かデバッグメニューで切れる。scroll_trace.py・2026-11-07 うにさん）
         self._scroll_trace_dir = os.path.join(data_dir(), 'tools_local', 'scroll_trace')
         # 2026-11-09 から既定は切り（debug_tools_on）。CN_SCROLL_TRACE=1 か CN_DEBUG_TOOLS=1 で入る
@@ -12930,14 +13404,14 @@ class CorrectNoteApp:
                 import scroll_trace
                 scroll_trace.install_from_env(self)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._build_ui#6')
         # 押し続けて溜まったエンターの改行をまとめて入れる（enter_batch.py・2026-11-07 うにさん。CN_ENTER_BATCH=0 で切る）
         if os.environ.get('CN_ENTER_BATCH') != '0':
             try:
                 import enter_batch
                 enter_batch.install(self, self.editor)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._build_ui#7')
 
         # --- イベント ---
         self.editor.bind('<KeyRelease>', self._on_change)
@@ -12963,7 +13437,7 @@ class CorrectNoteApp:
         try:
             self.root.after(600, self._set_ime_font)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._build_ui#8')
         # 左ボタンは範囲選択に専念させる。
         # 以前は左ドラッグの向きを見てスクロールか選択かを判断して
         # いたが、余白から始めた範囲選択がスクロールと判定されて
@@ -13002,7 +13476,7 @@ class CorrectNoteApp:
             for pane in (self.editor, self.result_view):
                 rich_copy.install(pane)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._build_ui#9')
         # コピーした範囲を大きく見せる（_show_copied・2026-10-23）
         for pane in (self.editor, self.result_view):
             self._install_copied_range(pane)
@@ -13029,7 +13503,7 @@ class CorrectNoteApp:
             try:
                 self._install_line_selection_keys(_w)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._build_ui#10')
 
         for _w in (self.result_view,):
             try:
@@ -13037,7 +13511,7 @@ class CorrectNoteApp:
                 _w.bind('<Control-A>', self._on_select_all)
                 _w.bind('<<SelectAll>>', self._on_select_all)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._build_ui#11')
 
         # **人が触っている印を拾う**（項目48-FL）。
         # 解析中のスクロール・ドラッグ・ウインドウ移動が重い、という
@@ -13058,12 +13532,12 @@ class CorrectNoteApp:
             try:
                 self.root.bind_all(_ev, self._note_interaction, add='+')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._build_ui#12')
         # 一覧（焦点がある）へ届いたホイールで一覧を閉じて欄を動かす（_on_menu_wheel・2026-11-21）
         try:
             self.root.bind_all('<MouseWheel>', self._on_menu_wheel, add='+')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._build_ui#13')
 
         # --- 語を拾って差し込むモード ---
         # 対象は常にメモ欄（result_view からは開始できない）。
@@ -13181,7 +13655,7 @@ class CorrectNoteApp:
                                 self._on_quick_hotkey_fallback(n),
                             add=True)
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp._build_ui#14')
         # 並びの束縛が当たらない環境に備えて、打鍵そのものからも見る
         # （_maybe_hotkey_notice_from_key）。
         for target in (self.editor.bind, self.root.bind_all):
@@ -13189,7 +13663,7 @@ class CorrectNoteApp:
                 target('<KeyPress>', self._maybe_hotkey_notice_from_key,
                        add=True)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._build_ui#15')
 
         # 「=」はメモ欄で打ったときだけモードに入る。
         # JIS配列では「=」は独立したキーではなく Shift+「-」で
@@ -13257,6 +13731,11 @@ class CorrectNoteApp:
         install_emoji_color(self.result_view)
         # 外見の装飾（本文の欄の裏の絵・行番号の欄の模様。appearance.py）
         self._install_appearance()
+        if self._appearance_per_width():
+            try:
+                self._ime_width_job = self.root.after(self.APPEARANCE_WIDTH_POLL_MS, self._ime_width_tick)
+            except Exception:
+                _quiet('app.CorrectNoteApp._build_ui#16')
         # 改行で分かれた行は、左右の行そろえの余白を引き継がない。
         from text_layout import strip_inserted_rows
         for pane in (self.editor, self.result_view):
@@ -13385,7 +13864,7 @@ class CorrectNoteApp:
             import goto_box
             goto_box.install(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._build_ui#17')
         # F3＝Enter。**IME が確定した `r` は keysym が F3 に化ける**
         # ので、各入口で本物のキー操作かを見分ける（項目48-EH）。
         # 見分けないと、確定文字でEnterや検索が実行される。
@@ -13486,12 +13965,25 @@ class CorrectNoteApp:
         self._install_editor_guides()
         from scroll_inertia import install as install_scroll_inertia
         install_scroll_inertia(self)
+        # IME の変換中の字を、アプリが欄の上に欄と同じ字で描く（ime_self_draw・CN_IME_SELF_DRAW・2026-11-25 うにさん。
+        # 前の comp_font＝ImmSetCompositionFontW は今の Microsoft IME が使わず効かなかったので外した）
+        try:
+            import ime_self_draw
+            ime_self_draw.install(self)
+        except Exception:
+            _quiet('app.CorrectNoteApp._build_ui#18')
+        # 確定ごとの入力方式・ゔ を含む確定・再入力変換のローマ字表（input_record・2026-11-25 07:21Z うにさん。指紋のファイルは包むだけ）
+        try:
+            import input_record
+            input_record.install(self)
+        except Exception:
+            _quiet('app.CorrectNoteApp._build_ui#19')
         # 本体が固まった時の記録（開発版・freeze_log.py・CN_FREEZE_LOG=0 で入れない・2026-11-23）。本文の字は書かない
         try:
             import freeze_log
             freeze_log.install(self, savedata_dir())
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._build_ui#20')
 
     def _install_editor_guides(self):
         if getattr(self,'_editor_guides',None) is not None:return
@@ -13576,7 +14068,7 @@ class CorrectNoteApp:
                               bool(self.show_odd_var.get()))
             self.settings.save()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_toggle_show_odd#1')
         self._refresh_after_analysis(learn=False)
 
     def _on_toggle_show_pos_info(self):
@@ -13593,7 +14085,7 @@ class CorrectNoteApp:
                               bool(self.show_pos_info_var.get()))
             self.settings.save()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_toggle_show_pos_info#1')
         self._close_dropdown()
         self.status.config(
             text=('補正候補に品詞の判定を表示します'
@@ -13616,7 +14108,7 @@ class CorrectNoteApp:
             self.settings.set('show_reason_info', on)
             self.settings.save()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_toggle_show_reason_info#1')
         self._close_dropdown()
         self.status.config(
             text=('補正候補に根拠を表示します' if on
@@ -13659,7 +14151,7 @@ class CorrectNoteApp:
             import drag_move
             drag_move.mark_lines(widget)        # 行で選んだ印（行頭へドラッグで移すと行として移す・CN_LINE_DRAG_MOVE）
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._remember_line_selection#1')
 
     def _on_extend_line_selection(self, event, direction):
         """Shift+Space owns a logical-line anchor while Shift remains held."""
@@ -13834,7 +14326,7 @@ class CorrectNoteApp:
             self.editor_gutter.redraw()
             self.result_gutter.redraw()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_toggle_bookmark_key#1')
         self.status.config(text=msg)
         self._schedule_session_save()
         return 'break'
@@ -13859,15 +14351,37 @@ class CorrectNoteApp:
         self.status.config(text=msg)
         self._schedule_session_save()
 
+    # 最終行ボタンなどで真ん中に寄せた後の、← → ↑ ↓ Home End（2026-11-24 うにさん「最終行ボタンで文字を打って、そのあと左キーを
+    # 押すと縦の位置が動く」）。押したその場で寄せの余白を外していたので、末尾の空行が窓の半分より少ない時は表示が詰まって
+    # 本文が下へずれた（写しで 206px）。余白は残し、動いた後のカーソルが見えなくなった時だけ外して見える所へ送る。
+    # PageUp・PageDown・Ctrl+Home/End は今までどおりその場で外す。CN_NAV_MOVE_KEEP_VIEW=0 で前の形
+    NAV_KEEP_KEYS = frozenset(('Up', 'Down', 'Left', 'Right', 'Home', 'End'))
+
     def _release_native_navigation(self,event):
-        if getattr(event,'widget',None) in (self.editor,self.result_view):
-            self._release_navigation_padding()
+        widget = getattr(event,'widget',None)
+        if widget in (self.editor,self.result_view):
+            if (os.environ.get('CN_NAV_MOVE_KEEP_VIEW') != '0' and getattr(event,'keysym',None) in self.NAV_KEEP_KEYS
+                    and not (int(getattr(event,'state',0) or 0) & 0x4)
+                    and getattr(self,'_navigation_padding_active',False)):
+                try:self.root.after_idle(lambda w=widget:self._release_padding_if_cursor_hidden(w))
+                except Exception:self._release_navigation_padding()
+            else:
+                self._release_navigation_padding()
         # PageUp/PageDown の送りのあと、補正欄をメモ欄の行へ必ず合わせる（ホイール・スクロールバーと同じく
         # 自分から合わせる。yscrollcommand の追従だけでは付いてこないことがあった・2026-10-31 うにさん）
         if (getattr(event,'widget',None) is self.editor
                 and getattr(event,'keysym',None) in ('Prior','Next')):
             try:self.root.after_idle(self._sync_result_after_page_key)
-            except Exception:pass
+            except Exception:_quiet('app.CorrectNoteApp._release_native_navigation#1')
+
+    def _release_padding_if_cursor_hidden(self, widget):
+        try:
+            if not getattr(self,'_navigation_padding_active',False):return
+            if widget.bbox('insert') is None:
+                self._release_navigation_padding()
+                widget.see('insert')
+        except Exception:
+            _quiet('app.CorrectNoteApp._release_padding_if_cursor_hidden#1')
 
     def _sync_result_after_page_key(self):
         try:
@@ -13879,7 +14393,7 @@ class CorrectNoteApp:
                 self.result_gutter.sync_yview(first,last)
             finally:self._syncing=was_syncing
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._sync_result_after_page_key#1')
 
     def _bind_block_navigation(self, widget):
         for key, direction, handler in (
@@ -13958,7 +14472,7 @@ class CorrectNoteApp:
             import auto_candidates as _AC
             _AC.jumped(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._goto_bookmark#1')
         widget = widget if widget in (self.editor, self.result_view) else self.editor
         if widget is self.result_view and ui_projection.result_cursor_pending(self):
             self._render_corrected()
@@ -14000,7 +14514,7 @@ class CorrectNoteApp:
             if stamp[-1] == before_top:
                 back['stamp'] = stamp[:-1] + (self.editor.index('@0,0').split('.')[0],)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._edge_follow_own_move#1')
 
     def _goto_document_edge(self, last=False):
         """1行目・最終行のボタンと Ctrl+Home / Ctrl+End。続けて押すと移る前の所へ戻り、次はまた端へ（2026-11-04 うにさん）。"""
@@ -14009,7 +14523,7 @@ class CorrectNoteApp:
             import auto_candidates as _AC
             _AC.jumped(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._goto_document_edge#1')
         back = getattr(self, '_edge_back', None)
         self._edge_back = None
         if back is not None and back['stamp'] == self._edge_stamp(last):
@@ -14131,6 +14645,35 @@ class CorrectNoteApp:
         finally:self._syncing=was_syncing
         self._edge_follow_own_move(before_top)      # 寄せを外しただけ: Ctrl+End の戻りの控えは生かす
 
+    def _header_fits_above(self, index):
+        """タイトルと目次（1行目の上の見出し・title_toc の余白）がある時に、一番上に戻しても index の行が窓の中央より上に
+        見えるか（2026-12-01 うにさん「前のブックマークを押して1行目付近にスクロールすると、タイトルと目次が表示されない」:
+        中央寄せの余白 navigation_head が1行目の見出しの余白を消し、覆いで隠していた）。見えるなら中央へ寄せずに一番上へ。
+        CN_NAV_TOP_HEADER=0 で前の形。試験: tests_nav_top_header_20261201"""
+        if os.environ.get('CN_NAV_TOP_HEADER') == '0' or getattr(self, '_title_toc', None) is None:
+            return False
+        try:
+            import title_toc as _title_toc
+            import body_index as _body_index
+            w = self.editor
+            if not w.winfo_ismapped():
+                return False
+            # 見出しは2つの形: 本文の中の行（title_inline・見出しの行数 > 0）か、1行目の上の余白（PAD_TAG）
+            if not (_body_index.height(w) > 0 or str(_title_toc.PAD_TAG) in w.tag_names()):
+                return False
+            line = int(str(w.index(index)).split('.')[0])
+            if line > 200:
+                return False        # 行の数が多ければ測らずに「入らない」（中央へ）
+            height = w.winfo_height()
+            middle = max(0, min(height, self.root.winfo_rooty() + self.root.winfo_height() / 2 - w.winfo_rooty()))
+            # 一番上に戻した姿で、その行の下の端が窓の中央より上か
+            w.yview_moveto(0)
+            w.update_idletasks()
+            info = w.dlineinfo(index)
+            return bool(info) and info[1] + info[3] <= middle
+        except Exception:
+            return False
+
     def _center_navigation_line(self, widget, index):
         if not widget.winfo_ismapped() or widget.winfo_height() <= 1:return
         height = widget.winfo_height()
@@ -14202,7 +14745,7 @@ class CorrectNoteApp:
     def _unmask_navigation_margins(self, widget):
         for mask in getattr(widget, '_correctnote_navigation_masks', ()):
             try:mask.destroy()
-            except Exception:pass
+            except Exception:_quiet('app.CorrectNoteApp._unmask_navigation_margins#1')
         widget._correctnote_navigation_masks = []
 
     def _forward_from_mask(self, widget, event, sequence):
@@ -14211,13 +14754,13 @@ class CorrectNoteApp:
         # 押した時刻も渡す（右の二度押しの判定 _right_press_is_double は時刻で見る。
         # 付けないと event_generate が別の時刻を付け、覆いの上の二度押しが縮小にならない）
         try:options['time'] = int(event.time)
-        except Exception:pass
+        except Exception:_quiet('app.CorrectNoteApp._forward_from_mask#1')
         if sequence == '<MouseWheel>':
             options['delta'] = event.delta
         elif sequence in ('<ButtonPress>', '<ButtonRelease>'):
             sequence = '<%s-%s>' % (sequence[1:-1], event.num)
         try:widget.event_generate(sequence, **options)
-        except Exception:pass
+        except Exception:_quiet('app.CorrectNoteApp._forward_from_mask#2')
         return 'break'
 
     def _goto_line(self, line, centered=True, move_cursor=True, stay_at_top=False):
@@ -14235,6 +14778,8 @@ class CorrectNoteApp:
                 self.editor.mark_set('insert',idx)
                 self.editor.tag_remove('sel','1.0','end')
                 self._forget_bracket_cycle()
+            if not stay_at_top and centered and self._header_fits_above(idx):
+                stay_at_top = True
             if stay_at_top:
                 for widget in (self.editor,self.result_view):widget.yview_moveto(0)
             elif centered:
@@ -14330,7 +14875,7 @@ class CorrectNoteApp:
                 try:
                     dst.yview_scroll(min(skipped, avail), 'units')
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._sync_partner_to_line#1')
 
         # --- 3. 端数の画素を詰める ---
         self._align_scroll_pixels(src, dst)
@@ -14386,7 +14931,7 @@ class CorrectNoteApp:
             try:
                 dst.yview_scroll(delta, 'pixels')
             except Exception:
-                pass        # 画素指定に対応しない環境では行単位のまま
+                _quiet('app.CorrectNoteApp._align_scroll_pixels#1')        # 画素指定に対応しない環境では行単位のまま
 
     def _on_editor_scroll(self, first, last):
         # 画面が動いていない報せ（左右キーのたびに来る）では何もしない。補正欄の行合わせ・行番号の引き直し・見える範囲の
@@ -14421,7 +14966,7 @@ class CorrectNoteApp:
         try:
             self._on_view_moved()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_editor_scroll#1')
         if self._layout_is_unified():
             # 補正欄は畳まれており、中身も解析のたびに作り直されない。
             # そこへ合わせに行くと、古い（多くは空の）内容の先頭行へ
@@ -14503,7 +15048,7 @@ class CorrectNoteApp:
         try:
             self.result_gutter.redraw()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_scrollbar#1')
 
     def _update_header_visibility(self, first):
         """
@@ -14590,7 +15135,7 @@ class CorrectNoteApp:
             import auto_candidates as _auto_candidates
             _auto_candidates.scrolled(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._close_menu_on_scroll#1')
         dd = getattr(self, '_dropdown', None)
         if dd is None or os.environ.get('CN_CLOSE_MENU_ON_SCROLL') == '0':
             return False
@@ -14600,19 +15145,19 @@ class CorrectNoteApp:
             if x0 <= px < x0 + dd.winfo_width() and y0 <= py < y0 + dd.winfo_height():
                 return False                # 一覧の上: 一覧の中を動かす
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._close_menu_on_scroll#2')
         had_focus = False
         try:
             focus = self.root.focus_get()
             had_focus = focus is not None and str(focus).startswith(str(dd))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._close_menu_on_scroll#3')
         self._close_dropdown()
         if had_focus:
             try:
                 self.editor.focus_set()     # 焦点は一覧にあった: 本文の欄へ戻す
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._close_menu_on_scroll#4')
         return True
 
     def _on_menu_wheel(self, event):
@@ -14631,7 +15176,7 @@ class CorrectNoteApp:
                 self._drop_pending_scroll()
                 self._wheel_scroll(-float(event.delta) / 120)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_menu_wheel#1')
             return 'break'
         return None
 
@@ -14643,6 +15188,12 @@ class CorrectNoteApp:
         self._drop_pending_scroll()
         delta = -float(event.delta) / 120
         self._wheel_scroll(delta)
+        # 指でなぞっているホイールなら、指を離した後の惰性を見張る（2026-11-30 うにさん・touch_inertia・CN_TOUCH_INERTIA）
+        try:
+            import touch_inertia
+            touch_inertia.on_wheel(self, getattr(event, 'widget', None))
+        except Exception:
+            _quiet('app.CorrectNoteApp._on_wheel#touch_inertia')
         return 'break'
 
     def _wheel_scroll(self, delta):
@@ -14735,7 +15286,7 @@ class CorrectNoteApp:
             self.editor_gutter.sync_yview(first, last)
             self.result_gutter.sync_yview(*self.result_view.yview())
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._flush_title_pad_scroll#1')
         return True
 
     def _on_wheel_units(self, delta):
@@ -14761,7 +15312,7 @@ class CorrectNoteApp:
             if self._left_button_is_up(tk.Event()):
                 self.root.tk.call('tk::CancelRepeat')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_wheel_units#1')
         was_syncing = self._syncing
         self._syncing = True
         try:
@@ -14950,14 +15501,14 @@ class CorrectNoteApp:
             self.editor.tag_add(self.TYPED_TAG,
                                 f'{row}.0+{start}c', f'{row}.0+{end}c')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._mark_typed#1')
 
     def _clear_typed_marks(self):
         """印を全部消す（本文を読み込み直したとき）。"""
         try:
             self.editor.tag_remove(self.TYPED_TAG, '1.0', 'end')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._clear_typed_marks#1')
 
     def _typed_span_covers(self, row, start, end):
         """
@@ -15141,7 +15692,7 @@ class CorrectNoteApp:
                         getattr(event, 'state', 0), sel))
             del buf[:-self._SZ_KEEP]
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._sz_note_key#1')
 
     def _deletion_log_on(self):
         """削除の記録（deletion_log.txt・項目48-TM）を書くか（2026-11-14: 既定はオフ）。本文の断片と打鍵が入るので、
@@ -15206,7 +15757,7 @@ class CorrectNoteApp:
             info.append('display_linestart=%s' % self.editor.index(
                 f"{now['idx']} display linestart"))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._sz_check_shrink#1')
         info.append('layout=%s autofix_rounds=%s overview=%s drag=%s f2=%s' % (
             self.settings.get('layout'),
             getattr(self, '_autofix_rounds', None),
@@ -15233,7 +15784,7 @@ class CorrectNoteApp:
                 print('  ' + '  '.join(info), file=f)
                 print('  直前の打鍵: ' + repr(keys), file=f)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._sz_log#1')
 
     # ------------------------------------------------------------------
     # **本文に残っていない記録を落とす**（項目48-TM・2026-09-07）。
@@ -15327,7 +15878,7 @@ class CorrectNoteApp:
             else:
                 _os.remove(path)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._sz_prune_log#1')
 
     def _on_change(self, event=None):
         _toc = getattr(self, '_title_toc', None)
@@ -15349,7 +15900,7 @@ class CorrectNoteApp:
         try:
             self._sz_check_shrink(event)    # 消えたときの証拠（項目48-SZ）
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_change#1')
 
         # 設計33（1段目）: 自動反映した語が手で消されていないか見張る。
         # 解析を予約するより先——解析が控えを落とすと、消した直後の
@@ -15357,7 +15908,7 @@ class CorrectNoteApp:
         try:
             self._design33_watch()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_change#2')
 
         # Paste changes are detected by the same pre-analysis shadow diff
         # as typed/IME input. Do not consume that diff before marking it.
@@ -15442,7 +15993,7 @@ class CorrectNoteApp:
         try:
             self._schedule_whitespace_paint()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_change#3')
         self._queue_status_visibility()
         # 行番号の引き直しも打鍵ごとには行わない。
         # dlineinfo() は「今どう描画されているか」を問い合わせる呼び出しで、
@@ -15523,7 +16074,7 @@ class CorrectNoteApp:
             _auto_candidates.ensure_tags(self)
             _auto_candidates.cursor_changed(self, widget)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._sync_cursor_line#1')
         row = int(widget.index('insert').split('.')[0])
         if not force and row == getattr(self, '_active_cursor_row', None):
             return
@@ -15532,7 +16083,7 @@ class CorrectNoteApp:
         try:
             self._cursor_row_moved(_old_cursor_row, row)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._sync_cursor_line#2')
         for name in ('editor_gutter', 'result_gutter'):
             gutter = getattr(self, name, None)
             if gutter is not None:
@@ -15715,7 +16266,7 @@ class CorrectNoteApp:
             if ime_watch.composition_live(self.editor.winfo_id()):
                 return 'メモ欄の変換（未確定の文字）の確定を待っています'
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._analysis_wait_reason#1')
         if getattr(self, '_tab_warming', False):
             return 'タブの切り替えが落ち着くのを待っています'
         if self._view_changing():
@@ -15771,11 +16322,23 @@ class CorrectNoteApp:
             self._trace_analysis('予約が無いまま止まっていた', len(results), len(getattr(self, '_analyze_todo', ())),
                                  '済んでいない行から始め直す')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._restart_stalled_analysis#1')
         try:
             self._analyze()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._restart_stalled_analysis#2')
+
+    def _set_progress_text(self, text):
+        """下の帯に解析の進み具合を書く。止まった時の知らせ（未解析の行が残っています）が出ている間は、進み具合が同じなら
+        書き戻さない（2026-11-28・CN_PENDING_NOTE_PROGRESS=0 で前の形＝字が違えば書き戻す）。"""
+        current = self.status.cget('text')
+        if (os.environ.get('CN_PENDING_NOTE_PROGRESS') != '0' and current
+                and current == getattr(self, '_pending_note_shown', None)
+                and text == getattr(self, '_progress_text_set', None)):
+            return
+        self._progress_text_set = text
+        if current != text:
+            self.status.config(text=text)
 
     def _watch_pending_marks(self):
         self._pending_watch_job = None
@@ -15794,6 +16357,20 @@ class CorrectNoteApp:
                         note = '未解析の行が残っています：' + reason
                     if reason == self.NO_ANALYSIS_SCHEDULED:
                         self._restart_stalled_analysis()
+                # 解析が進んでいる間は知らせを出さない（2026-11-28 01:33 JST うにさん「進んではいるが、何かのメッセージが
+                # 一瞬だけ出るのを繰り返している」: 1秒ごとに知らせを書き、小分けが30ms後に「解析中…」へ書き戻していた）。
+                # 進み具合（_analyze_pos）が PENDING_NOTE_S の間に動いていれば進んでいる。CN_PENDING_NOTE_PROGRESS=0 で前の形
+                if os.environ.get('CN_PENDING_NOTE_PROGRESS') != '0':
+                    # 同じ段取り（todo）の中で進み具合が増えた時だけ「進んだ」。段取りの作り直し（始め直し）は進んでいない
+                    mark = (id(getattr(self, '_analyze_todo', None)), getattr(self, '_analyze_pos', None) or 0)
+                    last = getattr(self, '_pending_progress', None)
+                    if last is None:
+                        self._pending_progress = last = (mark, now)
+                    elif last[0] != mark:
+                        moved = last[0][0] == mark[0] and mark[1] > last[0][1]
+                        self._pending_progress = last = (mark, now if moved else last[1])
+                    if now - last[1] < self.PENDING_NOTE_S:
+                        note = None
             else:
                 self._pending_marks_since = None
             shown = getattr(self, '_pending_note_shown', None)
@@ -15810,7 +16387,7 @@ class CorrectNoteApp:
                     self._queue_status_visibility()
                 self._pending_note_shown = None
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._watch_pending_marks#1')
         try:
             self._pending_watch_job = self.root.after(self.PENDING_WATCH_MS, self._watch_pending_marks)
         except tk.TclError:
@@ -15856,7 +16433,7 @@ class CorrectNoteApp:
         try:
             self.root.title(f'{mark}{name} - {APP_TITLE}')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._refresh_title#1')
         for window in getattr(self, '_doc_windows', ()):
             if window.tab is self.session.current():
                 window.tab['saved'] = not self._dirty
@@ -15865,7 +16442,7 @@ class CorrectNoteApp:
         try:
             self._refresh_tab_bar()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._refresh_title#2')
 
     # 1回のひと区切りで解析する行数。
     # 全行をまとめて解析すると、行数の多いメモでは十数秒のあいだ
@@ -15903,7 +16480,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(self._analyze_job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._cancel_analysis_job#1')
         self._analyze_job = None
         # A separate worker may prepare the next tab while this tab is long.
         if not getattr(self, '_closing', False):
@@ -15952,6 +16529,24 @@ class CorrectNoteApp:
             return
         self._analyze()
 
+    def _pane_follow_while_waiting(self):
+        """子が打った行を解いている間（段取りを作り直さずに待つ間）に行の数が変わったら、補正欄を今の本文の行の並びで描き直す
+        （2026-12-02・うにさん 12-01「誤判定」タブで補正欄の空の行が1つ消えたまま残った件。待ちが重い行で数十秒〜数分続くと、補正欄は
+        前の本文の行の並びのまま残った）。答えの無い行は仮置き（ui_projection.results）で、段取り・答えは変えない。同じ本文では1回だけ。
+        CN_PANE_FOLLOW_WHILE_WAIT=0 で前の形。試験: tests_pane_follow_while_wait_20261202"""
+        if os.environ.get('CN_PANE_FOLLOW_WHILE_WAIT') == '0' or self._layout_is_unified():
+            return
+        try:
+            text = self.editor_source_text()
+            if getattr(self, '_pane_follow_text', None) == text:
+                return
+            if int(self.result_view.index('end-1c').split('.')[0]) == text.count(chr(10)) + 1:
+                return
+            self._pane_follow_text = text
+            self._render_corrected()
+        except Exception:
+            _quiet('app.CorrectNoteApp._pane_follow_while_waiting#1')
+
     def _analyze(self):
         if getattr(self, '_initial_setup', None) is not None:
             self._after_id = None
@@ -15967,10 +16562,11 @@ class CorrectNoteApp:
         # 子が今解いている打った行は打ち切らずに待つ（打った順を守る・2026-11-07 うにさん。analysis_async.finish_typed_inflight）
         try:
             if analysis_async.finish_typed_inflight(self) == 'wait':
+                self._pane_follow_while_waiting()
                 self._after_id = self.root.after(20, self._analyze)
                 return
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._analyze#1')
         self._cancel_analysis_job()
         self._mark_typed_from_shadow()
         text = self.editor_source_text()
@@ -16060,7 +16656,7 @@ class CorrectNoteApp:
         try:
             self._trace_analysis(_lo_cause or '打鍵の差分', len(lines), len(todo), _lo_shape)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._analyze#2')
         from analysis_worker import same_model_state,result_compatible
         dependencies=analysis_async.state_key(self)
         previous_dependencies=getattr(self,'_analyze_dependencies',dependencies)
@@ -16135,7 +16731,7 @@ class CorrectNoteApp:
             try:
                 self._trace_analysis('解き直しの内訳', len(lines), len(todo), repr(redo_why))
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._analyze#3')
         for (i, r) in enumerate(results):
             if r is None:
                 results[i] = self._blank_result(lines[i])
@@ -16241,7 +16837,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._defer_neighbor_rows#1')
         self._neighbor_defer_job = self.root.after(self.NEIGHBOR_DEFER_MS, self._flush_deferred_neighbors)
         return keep
 
@@ -16272,7 +16868,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._arm_heavy_redo#1')
         # 手が止まって NEIGHBOR_DEFER_MS（最後に打った時から数える）。軽い答えが届くまでに手が止まっていれば、届いてから
         # さらに 1.2秒は待たない（2026-11-07・速さ。軽い答えに8.9秒かかった行は、やり直しの前に 1.25秒空いていた）。
         # 打っていない時（起動・控えの行）は今までどおり 1.2秒。ほかの解析が先の間は 0.1秒ごとに見る
@@ -16355,7 +16951,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._autofix_left_row#1')
 
         def run():
             self._autofix_leave_job = None
@@ -16366,7 +16962,7 @@ class CorrectNoteApp:
             try:
                 self._refresh_after_analysis(learn=False)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._autofix_left_row.run#1')
         self._autofix_leave_job = self.root.after(self.AUTOFIX_LEAVE_MS, run)
         return True
 
@@ -16388,7 +16984,7 @@ class CorrectNoteApp:
                 if priority is not None and priority[0] == input_work.token(self) and priority[1] in rows:
                     rows = [priority[1]] + [r for r in rows if r != priority[1]]
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._flush_heavy_redo#1')
         # カーソルを置いた行・候補の窓を開いた行（_redo_row_now）を一番先に（打った行の列より前）
         _first = [r for r in (getattr(self, '_redo_first_rows', None) or []) if r in rows]
         if _first:
@@ -16467,7 +17063,7 @@ class CorrectNoteApp:
             todo[pos + 1:] = [row] + [r for r in todo[pos + 1:] if r != row]
             self._heavy_redo = set(getattr(self, '_heavy_redo', None) or ()) | {row} if typed else {row}
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._heavy_redo_next#1')
 
     def _typed_row_on_its_way(self, edited_first):
         """打った行の答えを子が計算している最中か（分割表示だけ・2026-10-16）。
@@ -16525,7 +17121,7 @@ class CorrectNoteApp:
         try:
             self.recent_words.add(surface)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._remember_recent#1')
 
     # 編集した行の上下の行（近くの語が変わった行）を解き直すか（2026-11-07 うにさん「上下の処理を一度無効化して
     # ください。あとで戻せるようにもして」）。False: 変わった行だけ解き直し、上下の行は今の答えのまま。
@@ -16647,6 +17243,16 @@ class CorrectNoteApp:
 
     def _nearby_words_for(self, index):
         """対象行の上下の行から集めた内容語（近い行の順）。"""
+        self._between_rows_hooks()
+        try:
+            from context_vec import build_nearby_words
+            return build_nearby_words(len(self._prev_lines), index,
+                                      self._words_of_line)
+        except Exception:
+            return []
+
+    def _between_rows_hooks(self):
+        """子が1行を解き終えた合間の合図（上下の語を頼みに付けない時も analysis_async.line_task から呼ぶ・2026-11-30）。"""
         # 子が1行を解き終え（答えは受け取った）、次の行を頼む直前＝子が空いている一瞬（analysis_async.line_step が次の行の
         # 頼みを作る所）。待っているオンマウスの一覧をここで作る（auto_candidates.run_waiting_hover・2026-11-22 うにさん
         # 「オンマウスしても候補が出ません」。解いている行は取り消さない・子は空いているので答えはすぐ返る）
@@ -16655,19 +17261,13 @@ class CorrectNoteApp:
                 import auto_candidates as _auto_candidates
                 _auto_candidates.run_waiting_hover(self)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._nearby_words_for#1')
         if getattr(self, '_f5_wait', None) is not None:
             try:
                 import f5_async
                 f5_async.run_waiting(self)          # 待っている F5 を開く（頼みを出したら HoldAnalysis が上がる）
             except Exception:
-                pass
-        try:
-            from context_vec import build_nearby_words
-            return build_nearby_words(len(self._prev_lines), index,
-                                      self._words_of_line)
-        except Exception:
-            return []
+                _quiet('app.CorrectNoteApp._nearby_words_for#2')
 
     def _load_analysis_cache(self):
         """
@@ -16842,7 +17442,7 @@ class CorrectNoteApp:
                     _t.strftime('%Y-%m-%d %H:%M:%S'), cause, lines_n, todo_n, str(shape)[:200],
                     '・'.join(moved) or 'なし', getattr(getattr(self, 'session', None), 'active', '?')))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._note_big_redo#1')
 
     def _use_analysis_cache(self, text, lines):
         """Restore compatible completed values; submit only missing display units."""
@@ -16929,14 +17529,14 @@ class CorrectNoteApp:
             try:
                 self.status.config(text='')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._use_analysis_cache#1')
             self._finish_analysis()
         else:
             self._refresh_after_analysis(learn=False)
             try:
                 self.status.config(text=f'表示準備中… 0/{len(todo)} 行')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._use_analysis_cache#2')
             self._schedule_analysis_chunk()
         self._trace_analysis('控えから復元', len(lines), len(todo),
                              '完了値を再利用、不足する表示単位だけを組み立てる')
@@ -17053,6 +17653,12 @@ class CorrectNoteApp:
             if second is None:
                 second=w._end_rule_second_line=tk.Frame(w,height=1,bg=RULE,bd=0)
             second.configure(bg=RULE)
+            # 終わりの二重罫線の上に置いた指も、下の本文の欄のなぞり・タップに（CN_TOUCH_SCROLL_OVERLAY・2026-11-24）
+            try:
+                import paper_window as _pw
+                _pw.touch_overlay(line, w); _pw.touch_overlay(second, w)
+            except Exception:
+                _quiet('app.CorrectNoteApp._configure_end_rule_tag#1')
             observers=getattr(w,'_correctnote_observers',None)
             if observers is not None and not getattr(w,'_end_rule_follow_on',False):
                 w._end_rule_follow_on=True
@@ -17102,7 +17708,7 @@ class CorrectNoteApp:
             line.place(x=2, y=info[1]+info[3]-width, width=max(1, w.winfo_width()-4), height=width)
             second.place(x=2, y=info[1]+info[3]-2*width-gap, width=max(1, w.winfo_width()-4), height=width)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._end_rule_follow#1')
 
     def _end_rule_hide_then_place(self, w):
         """字を足した・消したその場で罫線を隠し、Tk が字を並べ直した後（after_idle）に、罫線の行の新しい位置へ置き直す
@@ -17121,7 +17727,7 @@ class CorrectNoteApp:
             if getattr(w, '_end_rule_replace_job', None) is None:
                 w._end_rule_replace_job = w.after_idle(lambda w=w: self._end_rule_place_now(w))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._end_rule_hide_then_place#1')
 
     def _end_rule_place_now(self, w):
         w._end_rule_replace_job = None
@@ -17142,7 +17748,7 @@ class CorrectNoteApp:
             line.place(x=2, y=info[1]+info[3]-width, width=max(1, w.winfo_width()-4), height=width)
             second.place(x=2, y=info[1]+info[3]-2*width-gap, width=max(1, w.winfo_width()-4), height=width)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._end_rule_place_now#1')
 
     def _end_rule_check(self, w):
         """罫線が出ていれば、今の正しい位置かを確かめ、違えば引き直す（字のある行に掛かるなら隠す）。"""
@@ -17165,7 +17771,7 @@ class CorrectNoteApp:
                 line.place(x=2, y=y, width=max(1, w.winfo_width()-4), height=width)
                 second.place(x=2, y=y - width - gap, width=max(1, w.winfo_width()-4), height=width)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._end_rule_check#1')
 
     def _end_rule_row_valid(self, w, row):
         """罫線の行が今も「最後の字の行の次の空行」か。罫線の行に字が入った・その下に字のある行ができた（補正欄が途中まで
@@ -17187,9 +17793,40 @@ class CorrectNoteApp:
 
     def _end_rule_draw_row(self, w, row):
         """罫線を引く行。メモ欄で罫線の行に入力カーソルがある間は、その1つ下の行に引く（打ち始めた字・IME の変換中の字と
-        重ならないように・CN_END_RULE_HIDE_BEFORE）。下の行が無ければ引かない（None）。"""
-        if not _end_rule_hide_before() or w is not getattr(self, 'editor', None):
+        重ならないように・CN_END_RULE_HIDE_BEFORE）。下の行が無ければ引かない（None）。
+        補正欄は、メモ欄と同じ行に罫線を引く時に限り、メモ欄が1つ下へずらしていれば同じだけずらす（2026-11-25 21:38Z
+        うにさん「二重罫線が左右でずれています」・CN_END_RULE_ALIGN=0 で前の形＝補正欄はずらさない）"""
+        if not _end_rule_hide_before():
             return row
+        editor = getattr(self, 'editor', None)
+        if w is not editor:
+            if w is not getattr(self, 'result_view', None) or os.environ.get('CN_END_RULE_ALIGN') == '0' or editor is None:
+                return row
+            try:
+                ranges = editor.tag_ranges(self.END_RULE_TAG)
+                if not ranges or int(str(ranges[0]).split('.')[0]) != row:
+                    return row                      # メモ欄の罫線の行と違う（行の数が違う）: 補正欄は自分の行のまま
+                if self._end_rule_editor_row(editor, row) != row + 1:
+                    return row
+                if w.compare(f'{row + 1}.0', '>', 'end-1c'):
+                    return row
+                return row + 1
+            except Exception:
+                return row
+        at = self._end_rule_editor_row(w, row)
+        if os.environ.get('CN_END_RULE_ALIGN') != '0':
+            shifted = at == row + 1
+            if getattr(self, '_end_rule_editor_shifted', None) != shifted:
+                self._end_rule_editor_shifted = shifted
+                result = getattr(self, 'result_view', None)
+                if result is not None:
+                    try:                            # 補正欄の罫線も同じ行へ置き直す
+                        result.after_idle(lambda r=result: self._end_rule_check(r))
+                    except Exception:
+                        _quiet('app.CorrectNoteApp._end_rule_draw_row#1')
+        return at
+
+    def _end_rule_editor_row(self, w, row):
         try:
             if int(str(w.index('insert')).split('.')[0]) != row:
                 return row
@@ -17225,7 +17862,7 @@ class CorrectNoteApp:
                     top = w.index('@0,0'); top_info = w.dlineinfo(top)
                     w._end_rule_view = (top, top_info[1] if top_info else None)   # 置いたときの画面
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._paint_end_rule#1')
                 if info is not None:
                     width, gap = self._end_rule_metrics()
                     line.place(x=2, y=info[1]+info[3]-width,
@@ -17255,13 +17892,13 @@ class CorrectNoteApp:
                 if window.text.winfo_exists():
                     backups.append(window.text)       # the backup windows too (2026-10-23 うにさん)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._whitespace_targets#1')
         for window in getattr(self, '_doc_windows', ()):
             try:
                 if window.text is not None and window.text.winfo_exists():
                     backups.append(window.text)       # second windows, the peer and the copy (2026-10-24)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._whitespace_targets#2')
         return [w for w in (getattr(self, 'editor', None),
                             getattr(self, 'result_view', None),
                             getattr(self, '_quick_text', None))
@@ -17597,7 +18234,7 @@ class CorrectNoteApp:
                 w.tag_lower(self.WS_NOBOX)
                 w.tag_raise(self.WS_NOBOX, self.WS_TAGS[0])
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._configure_whitespace_tags#1')
 
     WS_ROW_GET = os.environ.get('CN_WS_ROW_GET') == '1'
 
@@ -17610,7 +18247,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._schedule_whitespace_paint#1')
         try:
             self._ws_paint_job = self.root.after(delay,
                                                  self._paint_whitespace)
@@ -17634,7 +18271,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._paint_whitespace#1')
         if self._window_dragging():
             self._schedule_whitespace_paint(delay=120)
             return
@@ -17648,7 +18285,7 @@ class CorrectNoteApp:
         try:
             on = bool(self.settings.get('show_whitespace'))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._paint_whitespace#2')
         sigs = getattr(self, '_ws_paint_sig', None)
         if sigs is None:
             sigs = self._ws_paint_sig = {}
@@ -17769,7 +18406,7 @@ class CorrectNoteApp:
                 try:
                     w.tag_add(tag, *args)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._paint_whitespace#3')
         # 終端の罫線も、同じ予約に相乗りさせる（項目48-IM）。
         # 予約を2つに増やすと、片方だけ呼び忘れる（学び22）。
         self._align_pane_rows()
@@ -17809,7 +18446,15 @@ class CorrectNoteApp:
                     self._align_after_map = True
                 else:
                     self._flush_paper()
-                    self.editor.update_idletasks()
+                    if os.environ.get('CN_ALIGN_TARGETED_LAYOUT') != '0':
+                        # 窓全体の溜まった仕事（update_idletasks）の代わりに、2つの欄の表示の組み立てだけを今させる（dlineinfo は
+                        # 欄の表示が古ければ組み立て直す・2026-11-29・大きいタブへ戻る 363〜449ms → 74〜120ms・左右のずれは前と同じ）。
+                        # CN_ALIGN_TARGETED_LAYOUT=0 で前の形
+                        for _pane in (self.editor, self.result_view):
+                            _pane.dlineinfo('@0,0')
+                            _pane.dlineinfo('@0,%d' % max(0, _pane.winfo_height() - 1))
+                    else:
+                        self.editor.update_idletasks()
                 if not self._layout_is_unified():
                     # 行のそろえで行の高さが変わった後は、控えで飛ばさず合わせる（CN_SYNC_PARTNER_VISIBLE）
                     self._sync_force = True
@@ -17932,7 +18577,7 @@ class CorrectNoteApp:
             self.settings.set('show_whitespace',
                               bool(self.show_whitespace_var.get()))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_toggle_show_whitespace#1')
         self._paint_whitespace()
 
     # ------------------------------------------------------------
@@ -17965,7 +18610,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_view_moved#1')
         try:
             self._view_moved_job = self.root.after(
                 self.WS_SCROLL_SETTLE_MS, self._after_view_moved)
@@ -18041,7 +18686,7 @@ class CorrectNoteApp:
             try:
                 self._refresh_after_analysis(learn=False)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._after_view_moved#1')
         try:
             moved = self._reprioritise_visible()
         except Exception:
@@ -18055,12 +18700,12 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._after_view_moved#2')
             self._analyze_job = None
         try:
             self._schedule_analysis_chunk()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._after_view_moved#3')
 
     # 映っている行の中は、短い行から解析する（2026-11-01・解析の改善）。1行に数十秒かかる行が上にあると、下の行が
     # みな待っていた。未解決のタブ（映っている35行）で、半分の行が出るまで 87 → 47秒・4分の3 が 257 → 71秒（全部が
@@ -18311,6 +18956,7 @@ class CorrectNoteApp:
     ANALYZE_BUSY_GAP_MS = 30
     ANALYZE_BUSY_WINDOW_MS = 250
     ANALYZE_POLL_MS = 20
+    ANALYZE_UNITS_POLL_MS = 2
     # The typed row's answer is taken as soon as it comes (2026-10-17,
     # うにさん「打った分を可能な限り早く補正する」): the poll for it is cheap.
     ANALYZE_TYPED_POLL_MS = 5
@@ -18460,6 +19106,11 @@ class CorrectNoteApp:
         # defaults (20/30ms) are above it, so they behave as before.
         typed = self._typed_row_pending()
         analysis_async.pause_background(self, typed)
+        # 控えから戻したタブの組むだけの段は、子の1行が数 ms なので短い間合いで見に行く（2026-11-30・300行で 12.2→5.3秒・
+        # CN_UNITS_POLL_FAST=0 で前の形・tests_units_poll_fast_20261130）。人が触っている間・打った行は今まで通り
+        if (not typed and gap == self.ANALYZE_POLL_MS and getattr(self, '_analyze_units_only', False)
+                and os.environ.get('CN_UNITS_POLL_FAST') != '0'):
+            gap = self.ANALYZE_UNITS_POLL_MS
         gap = self.ANALYZE_TYPED_POLL_MS if typed else max(1,gap)
         work=input_work.token(self)
         self._analyze_job = self.root.after(gap,lambda: self._analyze_chunk()
@@ -18469,7 +19120,7 @@ class CorrectNoteApp:
             import view_prep_watch
             view_prep_watch.arm(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._schedule_analysis_chunk#1')
 
     def _typed_row_pending(self):
         """子がいま計算しているのが、いま打った行か。"""
@@ -18483,7 +19134,34 @@ class CorrectNoteApp:
         except (TypeError, IndexError):
             return False
 
+    # 解析の小分けで例外が出ても、次の小分けを必ず予約する（2026-11-30 取りまとめ 01:34Z・うにさんのアプリで見ているタブの解析が
+    # 答えの後に次の頼みを出さずに止まった形への備え）。例外は quiet_errors に数え、解析の記録（印がある時だけ）に種類の名前を書く。
+    # CN_CHUNK_ERROR_RESUME=0 で前の形。試験: tests_chunk_error_resume_20261130
+    CHUNK_ERROR_RETRY_MS = 1000
+
     def _analyze_chunk(self):
+        if os.environ.get('CN_CHUNK_ERROR_RESUME') == '0':
+            return self._analyze_chunk_body()
+        try:
+            return self._analyze_chunk_body()
+        except Exception as error:
+            _quiet('app.CorrectNoteApp._analyze_chunk#error')
+            todo = getattr(self, '_analyze_todo', None) or ()
+            pos = getattr(self, '_analyze_pos', 0) or 0
+            try:
+                import analysis_trace_log
+                analysis_trace_log.note('chunk_error', error=type(error).__name__, pos='%s/%s' % (pos, len(todo)))
+            except Exception:
+                pass
+            if getattr(self, '_closing', False) or getattr(self, '_analyze_job', None) is not None or pos >= len(todo):
+                return None
+            try:
+                self._analyze_job = self.root.after(self.CHUNK_ERROR_RETRY_MS, self._analyze_chunk)
+            except Exception:
+                pass
+            return None
+
+    def _analyze_chunk_body(self):
         self._analyze_job = None
         # 48-WR: 入力後の本文確認が予約中なら、旧本文の結果を進めない。
         # _analyze_if_changedが同じ本文なら再開、違う本文なら差分を作る。
@@ -18537,7 +19215,7 @@ class CorrectNoteApp:
                     try:
                         self._refresh_after_analysis(learn=False)
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp._analyze_chunk#1')
         # **見えている行が片付いたら、そこで一度だけ描き直す**
         # （項目48-BP）。残りは裏で進めるので、その人から見た
         # 待ち時間は「見えているぶん」で終わる。
@@ -18561,7 +19239,7 @@ class CorrectNoteApp:
                 try:
                     self._refresh_after_analysis(learn=False)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._analyze_chunk#2')
         elif done < total:
             # **旗が立ったあとも、いま片付いた行が画面の中なら出す**
             # （うにさんの報告・2026-08-27「解析中にスクロールすると、
@@ -18599,7 +19277,7 @@ class CorrectNoteApp:
                     try:
                         self._refresh_after_analysis(learn=False)
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp._analyze_chunk#3')
         # **途中でスクロールしたら、飛んだ先を先に片付ける**
         # （項目48-BS）。描き直しの判定の**後ろ**に置く。前に置くと、
         # せっかく揃った最初の画面ぶんの描き直しが、スクロールの
@@ -18607,7 +19285,7 @@ class CorrectNoteApp:
         try:
             self._reprioritise_visible()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._analyze_chunk#4')
         if done < total:
             try:
                 label = '表示準備中' if getattr(self, '_analyze_units_only', False) else '解析中'
@@ -18625,10 +19303,9 @@ class CorrectNoteApp:
                 # 同じ字なら付け直さない（子の結果を待つ間も 30ms ごとにここを通り、付け直すたびに行の
                 # 出し入れの確かめが走っていた。2026-10-31: 解析中の本体の CPU のうち約1割）
                 text = f'{label}… {shown_done}/{shown_total} 行'
-                if self.status.cget('text') != text:
-                    self.status.config(text=text)
+                self._set_progress_text(text)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._analyze_chunk#5')
             self._schedule_analysis_chunk()
             return
         if analysis_async.helper_busy(self):
@@ -18639,7 +19316,7 @@ class CorrectNoteApp:
         try:
             self.status.config(text='')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._analyze_chunk#6')
         self._finish_analysis()
 
     # 解析結果を覚えておくタブの数。実機のタブは6つほどなので、
@@ -18656,7 +19333,7 @@ class CorrectNoteApp:
             import memory_usage
             return memory_usage.cache_tabs(self, self.ANALYSIS_CACHE_TABS)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._analysis_cache_tabs#1')
         return self.ANALYSIS_CACHE_TABS
 
     def _units_cache_tabs(self):
@@ -18744,7 +19421,7 @@ class CorrectNoteApp:
                     else:
                         widget.yview_moveto(want)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._restore_pending_scroll#1')
             for _bc in _held:
                 _bc.hold_visible = 0.0
                 if (_bc.widget is getattr(self, 'result_view', None)
@@ -18753,7 +19430,7 @@ class CorrectNoteApp:
                 try:
                     _bc._paint_visible_now()
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._restore_pending_scroll#2')
             # 塗った後に行の中の px まで戻す（塗ると上の行の高さが変わるので、先に戻すと1行ずれた）
             if want_top:
                 self._apply_top_pixels(getattr(self.session, 'current', lambda: None)(), want_top,
@@ -18763,7 +19440,7 @@ class CorrectNoteApp:
                 self.editor_gutter.redraw()
                 self.result_gutter.sync_yview(*self.result_view.yview())
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._restore_pending_scroll#3')
         except Exception:
             self._pending_scroll = 0.0
             self._pending_scroll_top = None
@@ -18818,12 +19495,12 @@ class CorrectNoteApp:
             try:
                 self.root.after(1200, self._ensure_attested)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._finish_analysis#1')
         # 完了時にも未処理タブの先読みを予約する（項目48-FQ）。
         try:
             self._queue_background_tabs()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._finish_analysis#2')
 
     # ------------------------------------------------------------
     # 他のタブを裏で進める（項目48-FQ）
@@ -18992,12 +19669,12 @@ class CorrectNoteApp:
                     try:
                         self._analysis_stale.discard(st['text'])
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp._bg_step_once#1')
                     self._prune_analysis_cache(keep=st['text'])
                     try:
                         (getattr(self, '_bg_parked', None) or {}).pop(st['owner'], None)
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp._bg_step_once#2')
                     while len(self._analysis_cache) > self._analysis_cache_tabs():
                         self._analysis_cache.pop(next(iter(self._analysis_cache)))
                 else:
@@ -19028,7 +19705,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(start_job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._stop_background_tabs#1')
         self._bg_start_job = None
         """
         裏の歩みを止める（本文が変わった・タブを移った等）。
@@ -19055,7 +19732,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._stop_background_tabs#2')
         self._bg_job = None
         analysis_async.stop_background_request(self)
         st = getattr(self, '_bg', None)
@@ -19109,7 +19786,7 @@ class CorrectNoteApp:
             try:
                 self._analysis_stale.discard(key)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._remember_tab_results#1')
             # ★★ **同じタブの古い本文の控えを先に落とす**（項目48-SH・
             # 2026-09-06）——下の「古いものから落とす」より前に
             self._prune_analysis_cache(keep=key)
@@ -19124,7 +19801,7 @@ class CorrectNoteApp:
                     evicted[old] = (values, deps.get(old))
                     self._schedule_analysis_cache_autosave()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._remember_tab_results#2')
 
     REMEMBER_AFTER_TYPING_MS = 1500
 
@@ -19134,7 +19811,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._remember_after_typing#1')
         try:
             self._remember_job = self.root.after(self.REMEMBER_AFTER_TYPING_MS, self._flush_remember_tab)
         except Exception:
@@ -19148,7 +19825,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._flush_remember_tab#1')
         if job is not None and run:
             self._remember_tab_results()
 
@@ -19207,9 +19884,9 @@ class CorrectNoteApp:
                 try:
                     self._analysis_stale.discard(k)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._prune_analysis_cache#1')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._prune_analysis_cache#2')
 
     def _choice_row_first(self, row):
         """選び直した行（1から）を、補正欄へすぐ出し、解析し直しでも先にする（2026-11-01 うにさん「再変換を選んでも
@@ -19224,7 +19901,7 @@ class CorrectNoteApp:
             import analysis_work_app as _work
             self._priority_input_row = (_work.token(self), row - 1)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._choice_row_first#1')
         try:
             result = self.line_results[row - 1]
             if not result or result.get('pending') or result.get('_display_only'):
@@ -19238,7 +19915,7 @@ class CorrectNoteApp:
             cache[(result['original'], result['corrected'])] = build_line_units(
                 result, fn, self.choices, self._known_kana_word)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._choice_row_first#2')
 
     def _decisions_moved(self):
         """補正の判断が変わった（足した・消した）。その語を含む行だけやり直す（2026-11-01）。
@@ -19257,15 +19934,15 @@ class CorrectNoteApp:
         try:
             self._stop_background_tabs()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._choices_moved#1')
         try:
             self._queue_background_tabs()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._choices_moved#2')
         try:
             self.root.after_idle(self._analyze)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._choices_moved#3')
 
     def _invalidate_analysis_cache(self, keep_current=True):
         priority=getattr(self,'_priority_input_row',None)
@@ -19283,7 +19960,7 @@ class CorrectNoteApp:
         try:
             self._stop_background_tabs()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._invalidate_analysis_cache#1')
         # ★★ **預かりは、控えと同じ扱いにする**（項目48-RJ・
         # 2026-09-05・うにさんの報告「次のタブの先読みが動いて
         # いません」）。
@@ -19315,13 +19992,13 @@ class CorrectNoteApp:
             else:
                 self._bg_parked = {}
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._invalidate_analysis_cache#2')
         # 控えを捨てた後は先読みを予約し直す。別ワーカーなので
         # 手前解析や人の操作の完了を待たない。
         try:
             self._queue_background_tabs()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._invalidate_analysis_cache#3')
         """
         覚えている解析結果を捨てる。
 
@@ -19412,7 +20089,7 @@ class CorrectNoteApp:
                     if had_focus:
                         self.editor.focus_set()
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._refresh_after_analysis#1')
                 self.root.after_idle(lambda: self._refresh_after_analysis(learn=learn))
                 return
             self._repaint_autofix_tags()
@@ -19433,14 +20110,14 @@ class CorrectNoteApp:
             if self._layout_is_unified() or os.environ.get('CN_WS_REPAINT_TWICE') == '1':
                 self._schedule_whitespace_paint(delay=1)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._refresh_after_analysis#2')
         if saved_cursor is not None and not self._title_holds_cursor():
             try:
                 self.editor.mark_set('insert', saved_cursor)
                 if had_focus:
                     self.editor.focus_set()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._refresh_after_analysis#3')
 
     def _paint_tag_colors(self):
         """The colours of the marks in the note pane, only when they differ (a paint set them all again, and Tk
@@ -19456,6 +20133,21 @@ class CorrectNoteApp:
                                      '_tab_has_kana', '_from_file'))
 
     ROWS_REDRAW_MAX = 40
+
+    def _pane_rows_ok(self, rows):
+        """補正欄の行の数が rows（答えの行の数）と同じか（2026-12-01 うにさん「誤判定」タブ: 補正欄の空の行が1つ消えて、
+        26行目から下が1行ずつ上にずれたまま残った。1行だけ描き直す道の「描くものが無い」は欄の行の数を見ずに返っていた）。
+        違えば False（呼ぶ側が全面で組み直す）。CN_PANE_ROWS_GUARD=0 で前の形（いつも True）。
+        試験: tests_pane_rows_guard_20261201"""
+        if os.environ.get('CN_PANE_ROWS_GUARD') == '0':
+            return True
+        try:
+            ok = int(self.result_view.index('end-1c').split('.')[0]) == rows
+        except Exception:
+            return True
+        if not ok:
+            self._pane_rows_mended = getattr(self, '_pane_rows_mended', 0) + 1
+        return ok
 
     def _refresh_typed_row(self, allow_none=False):
         """変わったのが1行だけのとき、その行だけを描き直す（2026-10-17・速さの件 d）。
@@ -19478,6 +20170,8 @@ class CorrectNoteApp:
         if (len(visible) != len(previous) or len(visible) != len(getattr(self, 'line_texts', ()))
                 or len(visible) != len(getattr(self, '_result_sources', ()))):
             return False
+        if not self._pane_rows_ok(len(visible)):
+            return False        # 補正欄の行の数が答えと違う: 全面で組み直す（下の「描くものが無い」で返さない）
         undrawn = self._UNDRAWN_ROW_FIELDS
         def same(now, painted):
             # A row waiting for its new answer is shown as its last answer
@@ -19610,13 +20304,13 @@ class CorrectNoteApp:
                     self._ws_paint_job = None
             self._paint_whitespace()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._refresh_typed_row#1')
         if focus_before is self.editor:
             try:
                 if self.root.focus_get() is not self.editor:
                     self.editor.focus_set()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._refresh_typed_row#2')
         self._update_status()
         errors = {r.get('analysis_status') if not r.get('analysis_error') else True for r in self.line_results}
         if True in errors:
@@ -19628,14 +20322,14 @@ class CorrectNoteApp:
             try:
                 self._schedule_whitespace_paint(delay=1)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._refresh_typed_row#3')
         if saved_cursor is not None and not self._title_holds_cursor():
             try:
                 self.editor.mark_set('insert', saved_cursor)
                 if had_focus:
                     self.editor.focus_set()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._refresh_typed_row#4')
         return True
 
     def _retain_finished_rows_after_auto_learning(self):
@@ -19655,7 +20349,7 @@ class CorrectNoteApp:
             if steps is None:steps=self._learning_revisions={}
             steps[revision]=revision-1
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._retain_finished_rows_after_auto_learning#1')
         lines=getattr(self,'_prev_lines',())
         results=getattr(self,'line_results',())
         if (getattr(self,'_analyze_text',None)!=self.editor_source_text()
@@ -19684,7 +20378,7 @@ class CorrectNoteApp:
                 self._analyze_dependencies=baseline
                 self._analyze_cause='覚えた語'
                 try:self.root.after_idle(self._analyze_if_changed)
-                except Exception:pass
+                except Exception:_quiet('app.CorrectNoteApp._retain_finished_rows_after_auto_learning#2')
                 return
         self._analyze_dependencies=current
         self._analyze_work=input_work.token(self)
@@ -19823,6 +20517,13 @@ class CorrectNoteApp:
     def _learn_tokens_in_background(self, new_text):
         """新しい行の形態素解析だけを別のスレッドで行い、済んだら覚える。
         前の分が済む前に次が来たら、順番を保つために待たせる。"""
+        if analysis_async.learn_on():
+            # 解析は見ているタブの子に頼む（本体は janome を読まない・2026-11-30 うにさん「作り替える」・案A・
+            # tests_learn_in_child_20261130）。順番は頼みの列のまま。CN_LEARN_IN_CHILD=0 で前の形（本体の別の糸）
+            analysis_async.learn_offer(self, new_text)
+            if getattr(self, '_learn_child_poll_id', None) is None:
+                self._learn_child_poll()
+            return
         queue = getattr(self, '_learn_queue', None)
         if queue is None:
             queue = self._learn_queue = []
@@ -19860,8 +20561,53 @@ class CorrectNoteApp:
         if getattr(self, '_learn_queue', None):
             self._start_learn_thread()
 
+    LEARN_CHILD_POLL_MS = 30
+
+    def _learn_child_poll(self):
+        """子に頼んだ学習の解析の答えを見て、来たら覚える。口が空いていれば次を頼む。"""
+        self._learn_child_poll_id = None
+        if getattr(self, '_closing', False):
+            return
+        try:
+            got = analysis_async.learn_poll(self)
+            if got is not None:
+                text, tokens = got
+                if tokens is analysis_async.LEARN_IN_MAIN:
+                    import learning_tokens
+                    tokens = learning_tokens.tokenize(text)     # 子が答えられなかった: 覚える語を落とさない
+                self._apply_learned_tokens(tokens, text)
+            if not analysis_async.learn_waiting(self) and analysis_async.learn_jobs(self):
+                analysis_async.learn_submit(self)
+        except Exception:
+            _quiet('app.CorrectNoteApp._learn_child_poll#1')
+        if analysis_async.learn_jobs(self):
+            self._learn_child_poll_id = self.root.after(self.LEARN_CHILD_POLL_MS, self._learn_child_poll)
+
+    def _finish_learning_child_now(self):
+        """閉じる前: 子に頼んだ・頼む前の学習の解析を、子に尋ねて（答えが無ければ本体で）済ませる。"""
+        job = getattr(self, '_learn_child_poll_id', None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                _quiet('app.CorrectNoteApp._finish_learning_child_now#1')
+            self._learn_child_poll_id = None
+        if analysis_async.learn_waiting(self):
+            analysis_async.cancel_foreground_request(self)
+        jobs = analysis_async.learn_jobs(self)
+        self._learn_jobs = []
+        import learning_tokens
+        for text in jobs:
+            rows = analysis_async.ask_child(self, dict(kind='learn_tokens', text=text))
+            tokens = learning_tokens.unpack(rows) if isinstance(rows, list) else learning_tokens.tokenize(text)
+            self._apply_learned_tokens(tokens, text)
+
     def _finish_learning_now(self):
         """閉じる前に、解析中・待ちの学習を済ませる（覚えずに閉じない）。"""
+        try:
+            self._finish_learning_child_now()
+        except Exception:
+            _quiet('app.CorrectNoteApp._finish_learning_now#2')
         waiting = getattr(self, '_english_waiting', None)
         self._english_waiting = None
         if waiting:
@@ -19871,7 +20617,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._finish_learning_now#1')
             self._learn_poll_id = None
         pending = getattr(self, '_learn_thread', None)
         self._learn_thread = None
@@ -19903,7 +20649,7 @@ class CorrectNoteApp:
                 self._invalidate_analysis_cache()
                 self._retain_finished_rows_after_auto_learning()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._apply_learned_tokens#1')
         # 文脈ベクトル（語の共起）の学習も、語彙学習と同じ
         # タイミング・同じ「入力が落ち着いたら」の抑制に便乗させる。
         # 判断経路を増やさないという方針から、これは独立した新しい
@@ -19988,7 +20734,7 @@ class CorrectNoteApp:
                 self._invalidate_analysis_cache()
                 self._retain_finished_rows_after_auto_learning()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._learn_english_now#1')
 
     def _learn_english_from_tabs(self, texts=None, save=True):
         """
@@ -20031,13 +20777,13 @@ class CorrectNoteApp:
                     text='英単語の覚え直しに失敗しました（%s）。'
                          '次の起動でやり直します' % e)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._learn_english_from_tabs#1')
             return 0
         if got and save:
             try:
                 self.store.save()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._learn_english_from_tabs#2')
         return got
 
     def _learn_context_vec_now(self, text):
@@ -20172,13 +20918,13 @@ class CorrectNoteApp:
             try:
                 self._design33_flush()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._autofix_reset#1')
             self._d33_shadow = None
         for rec in getattr(self, key, ()):
             try:
                 wid.mark_unset(rec['mark'])
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._autofix_reset#2')
         setattr(self, key, [])
 
     def _autofix_row_of(self, rec):
@@ -20262,7 +21008,7 @@ class CorrectNoteApp:
             try:
                 self.editor.mark_unset(old['mark'])
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._autofix_keep_written#1')
 
     def _autofix_written_masks(self):
         """{行の文字列: 学習で消す自動の字}。行の中身から字が消えた控えは捨てる。"""
@@ -20280,7 +21026,7 @@ class CorrectNoteApp:
                 try:
                     self.editor.mark_unset(item['mark'])
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._autofix_written_masks#1')
                 continue
             masks.setdefault(line, []).extend(texts)
         return masks
@@ -20290,7 +21036,7 @@ class CorrectNoteApp:
         try:
             wid.mark_unset(rec['mark'])
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._autofix_drop#1')
         try:
             getattr(self, key).remove(rec)
         except (ValueError, AttributeError):
@@ -20342,7 +21088,7 @@ class CorrectNoteApp:
         try:
             self.editor.mark_unset(p['mark'])
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._design33_drop#1')
         try:
             self._d33_pending.remove(p)
         except ValueError:
@@ -20458,7 +21204,7 @@ class CorrectNoteApp:
         try:
             self.decisions.save()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._design33_flush#1')
         self._decisions_moved()     # その語を含む行だけやり直す（2026-11-01）
         p = done[-1]
         extra = f'（ほか{len(done) - 1}件）' if len(done) > 1 else ''
@@ -20468,7 +21214,7 @@ class CorrectNoteApp:
                      f'今後行いません{extra}'
                      '（学習 → 補正の判断… で戻せます）')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._design33_flush#2')
 
     @staticmethod
     def _autofix_spans_of(units):
@@ -20544,7 +21290,7 @@ class CorrectNoteApp:
             kept.append(text)
             tab[key] = kept[-self.AUTOFIX_DECLINED_LIMIT:]     # 本文に無い字は読み込みの時に落とす（session.load）
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._autofix_decline#1')
 
     def _autofix_check_revert_later(self, row, original):
         if not original or os.environ.get('CN_AUTOFIX_DECLINE_ON_APPLY') == '1':
@@ -20557,11 +21303,11 @@ class CorrectNoteApp:
                         self._autofix_decline(original)
                         return
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._autofix_check_revert_later.check#1')
         try:
             self.root.after_idle(check)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._autofix_check_revert_later#1')
 
     def _autofix_declined_rows(self):
         """このタブで自動反映を戻した行の字の集まり（_autofix_decline）。"""
@@ -20594,7 +21340,7 @@ class CorrectNoteApp:
                 self._unified_autofix_waiting_ime = True
                 return False
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._apply_unified_autofix#1')
         self._unified_autofix_waiting_ime = False
         if getattr(self, '_autofix_rounds', 0) >= self.AUTOFIX_MAX_ROUNDS:
             return False
@@ -20902,14 +21648,14 @@ class CorrectNoteApp:
             self.settings.set('quick_autofix', v)
             self.settings.save()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_toggle_quick_autofix#1')
         # 開いている簡易入力にはすぐ効かせる（入れた直後に、いま
         # 書いてある内容が直るところまで見せる）
         if v and getattr(self, '_quick_text', None) is not None:
             try:
                 self._analyze_quick()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_toggle_quick_autofix#2')
 
     def _on_toggle_unified_autofix(self):
         v = bool(self.unified_autofix_var.get())
@@ -20917,7 +21663,7 @@ class CorrectNoteApp:
             self.settings.set('unified_autofix', v)
             self.settings.save()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_toggle_unified_autofix#1')
         if v:
             self._analyze()
         else:
@@ -21069,7 +21815,7 @@ class CorrectNoteApp:
                 'f2_focus', f'{row}.0+{span[0]}c', f'{row}.0+{span[1]}c')
             self.result_view.tag_raise('f2_focus')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._mirror_f2_focus_to_result#1')
 
     # ------------------------------------------------------------
     # 画面レイアウト（左右分割 / 統合）
@@ -21131,6 +21877,19 @@ class CorrectNoteApp:
         """入力方式の自動判定（IMEに尋ねる）のオン/オフ。"""
         self.settings.set('input_method_auto',
                           bool(self.input_method_auto_var.get()))
+        self.settings.save()
+
+    def _on_choose_romaji_ime(self):
+        """表示メニューでローマ字の読み方（nn など）を選んだ（2026-11-27・romaji_ime）。打鍵の読み・再入力変換の読みは
+        その時に表を引くので、解析し直しは要らない。"""
+        import romaji_ime
+        value = self.romaji_ime_var.get()
+        if value not in romaji_ime.CHOICES:
+            return
+        romaji_ime.set_setting(value)
+        if value == self.settings.get('romaji_ime'):
+            return
+        self.settings.set('romaji_ime', value)
         self.settings.save()
 
     def _on_choose_keyboard_layout(self):
@@ -21245,12 +22004,12 @@ class CorrectNoteApp:
         try:
             self.input_method_var.set(detected)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._auto_detect_input_method#1')
         try:
             self.status.config(
                 text=f'入力方式を自動判定: {INPUT_METHOD_LABELS[detected]}')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._auto_detect_input_method#2')
         # **覚えている解析結果を、いま見ているタブのぶんも含めて
         # 全部捨てる。** 入力方式は補正の答えを変える（隣接キーの
         # 見方が変わる）ので、語彙が変わったときと同じ扱いが要る。
@@ -21274,7 +22033,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._schedule_input_method_reanalyze#1')
         self._imethod_after_id = self.root.after(
             700, self._run_input_method_reanalyze)
 
@@ -21297,50 +22056,14 @@ class CorrectNoteApp:
                 self._schedule_input_method_reanalyze()
                 return
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._run_input_method_reanalyze#1')
         self._prev_lines = []
         self._analyze_cause = '入力方式の切り替え'
         self._analyze()
 
-    def _set_ime_font(self, widget=None):
-        """
-        **未変換（変換中）の文字を、メモ欄と同じ字で描かせる**
-        （項目48-LO・うにさんの報告・2026-08-30「入力して未変換状態の
-        文字が、一回り小さいサイズで表示されることがある」）。
-
-        Tk は未変換文字列の位置しか IME に伝えないので、字は IME の
-        既定のまま＝メモ欄と食い違うことがある（ime_watch.
-        set_composition_font の説明を参照）。ここでメモ欄の**いまの字**
-        （俯瞰中なら小さい字）をピクセルに直して IME へ渡す。
-
-        widget: 掛ける先の欄。省略ならメモ欄。簡易入力は専用の
-            IME 文脈を持つ（項目48-LR）ので、開くたびにその文脈へも
-            掛け直す（呼び元 _open_quick_capture）。
-
-        呼びどころ（学び22——片方だけに掛けると迂回される）:
-          - メモ欄の <FocusIn>（IME の文脈は焦点・入力言語の
-            切り替えで作り直されることがある）
-          - 起動直後（最初の焦点が FocusIn を運ばない環境の保険）
-          - 俯瞰の出入り（_overview_fonts。字の大きさが変わる）
-          - 簡易入力を開いたとき（専用文脈・項目48-LR）
-        """
-        try:
-            import ime_watch
-            if not ime_watch.HAS_SUPPORT:
-                return
-            import tkinter.font as tkfont
-            w = widget if widget is not None else self.editor
-            f = tkfont.Font(font=w.cget('font'))
-            family = str(f.cget('family'))
-            size = int(f.cget('size'))
-            # Tk の字の大きさは 正=ポイント・負=ピクセル
-            if size > 0:
-                px = int(round(self.root.winfo_fpixels(f'{size}p')))
-            else:
-                px = -size
-            ime_watch.set_composition_font(w.winfo_id(), family, px)
-        except Exception:
-            pass
+    def _set_ime_font(self, *args, **kwargs):
+        # キー入力と IME の受け口（input_intake・2026-11-26 AI分析 11-25 版 第3章の3）。中身は input_intake に移した
+        return input_intake._set_ime_font(self, *args, **kwargs)
 
     # ------------------------------------------------------------
     # 変換の見張り —— 確定直前のひらがなを覚える（設計25(甲)）
@@ -21369,253 +22092,29 @@ class CorrectNoteApp:
     # 変換中（読みは変わり続けるので細かく見る。probe と同じ 30ms）
     _IME_POLL_ACTIVE_MS = 30
 
-    def _start_ime_reading_watch(self):
-        """
-        変換の見張りを始める（**Windows のみ**）。
+    def _start_ime_reading_watch(self, *args, **kwargs):
+        # キー入力と IME の受け口（input_intake・2026-11-26 AI分析 11-25 版 第3章の3）。中身は input_intake に移した
+        return input_intake._start_ime_reading_watch(self, *args, **kwargs)
 
-        Windows 以外・IMM32 が無い環境では**何もしない**。
-        そのときは対が1つも溜まらず、補正は今までどおり逆算だけで
-        動く（`kanji_guess` 側が素通りする）。
-        """
-        try:
-            import ime_watch
-            if not ime_watch.HAS_SUPPORT:
-                return
-        except Exception:
-            return
-        if getattr(self,'_ime_watch_id',None):return
-        try:
-            from ime_events import ResultEvents
-            self._ime_result_events=ResultEvents(self.root.winfo_id())      # IME の知らせは Tk のキーの入力先（窓）へ届く（2026-11-05 実機）
-            import analysis_work_app as input_work
-            self._ime_result_events.ranges.set_owner(input_work.owner(self))
-        except Exception:
-            self._ime_result_events=None
-        # 確定ごとの打鍵（stroke_keys・keystroke_doubt・2026-10-24）。メモ欄の KeyPress/KeyRelease だけ
-        # （全体のフック・Win32 の呼び出しは無し）。時刻は覚えるだけで、どこにも書かない
-        try:
-            import stroke_keys
-            self._strokes=stroke_keys.Strokes()
-            import ime_burst
-            ime_burst.install(self)
-            self._strokes.install(self.editor)
-        except Exception:
-            self._strokes=None
-        self._ime_reading_tick()
+    def _drain_ime_result_events(self, *args, **kwargs):
+        # キー入力と IME の受け口（input_intake・2026-11-26 AI分析 11-25 版 第3章の3）。中身は input_intake に移した
+        return input_intake._drain_ime_result_events(self, *args, **kwargs)
 
-    def _drain_ime_result_events(self):
-        events=getattr(self,'_ime_result_events',None)
-        pairs=events.take() if events is not None else ()
-        for surface,reading in pairs:
-            self._remember_ime_pair(surface,reading,bind_occurrence=False)
-        # Native callbacks record only plain values. The normal Tk timer
-        # binds ranges after actual edits, with no cursor or text-history guess.
-        ranges=getattr(events,'ranges',None)
-        doc=getattr(self,'_input_document',None)
-        changed=False
-        if ranges is not None and doc is not None:
-            import analysis_work_app as input_work
-            if doc.owner==input_work.owner(self):
-                taken=list(ranges.take(doc.owner,doc.text))
-                for (start,end,surface,reading),(strokes,shifts) in zip(taken,self._commit_strokes_for(taken)):
-                    changed=doc.remember(start,end,surface,reading,strokes,shifts) or changed
-        if changed:self._work_epoch=getattr(self,'_work_epoch',0)+1
-        return bool(pairs) or changed
+    def _commit_strokes_for(self, *args, **kwargs):
+        # キー入力と IME の受け口（input_intake・2026-11-26 AI分析 11-25 版 第3章の3）。中身は input_intake に移した
+        return input_intake._commit_strokes_for(self, *args, **kwargs)
 
-    def _commit_strokes_for(self,taken):
-        """Each clause's (keys, Shift presses). One commit in clauses (春が／来た) gets its keys split by the clause
-        readings when they fit exactly (stroke_split, 2026-11-06: before this, a commit of two or more clauses
-        got no keys at all); otherwise ((), ()) for every clause, as before."""
-        if len(taken)<=1:
-            return [self._commit_strokes(len(taken))]*len(taken)
-        strokes=getattr(self,'_strokes',None)
-        if strokes is None:return [((),())]*len(taken)
-        keys,shifts=strokes.clock.take()
-        import os
-        if os.environ.get('CN_STROKE_SPLIT')=='0':return [((),())]*len(taken)
-        try:
-            import keyboard_layout,stroke_split
-            got=stroke_split.split(keys,shifts,[reading for _s,_e,_f,reading in taken],
-                                   self.settings.get('input_method') or 'kana',keyboard_layout.spec(self.settings))
-        except Exception:
-            got=None
-        return got if got is not None and len(got)==len(taken) else [((),())]*len(taken)
+    def _commit_strokes(self, *args, **kwargs):
+        # キー入力と IME の受け口（input_intake・2026-11-26 AI分析 11-25 版 第3章の3）。中身は input_intake に移した
+        return input_intake._commit_strokes(self, *args, **kwargs)
 
-    def _commit_strokes(self,count):
-        """(keys, Shift presses) of this commit when exactly one came now (stroke_keys), else ((), ()). With no
-        commit, keys left from nothing being converted are dropped."""
-        strokes=getattr(self,'_strokes',None)
-        if strokes is None:return (),()
-        if count:return strokes.for_commits(count)
-        strokes.idle(self._composing(self.editor))
-        return (),()
+    def _ime_reading_tick(self, *args, **kwargs):
+        # キー入力と IME の受け口（input_intake・2026-11-26 AI分析 11-25 版 第3章の3）。中身は input_intake に移した
+        return input_intake._ime_reading_tick(self, *args, **kwargs)
 
-    def _ime_reading_tick(self):
-        import analysis_work_app as input_work
-        """
-        変換の様子を1回見る。**次の予約を必ず入れる。**
-
-        RESULTSTR/RESULTREADSTRの対を確定の証拠にする。
-        COMPSTRが空になった場合は取消の可能性もあるため、直前値は
-        この変換で本文に挿入された範囲と一致するときだけ補う。
-
-        読みは3通りのどれかで取れる（実機で3通りとも生きていた）:
-
-            ① RESULTREADSTR   確定した読み。**表記と対で来る**
-            ② COMPREADSTR     変換中の読み。**変換後も残る**
-            ③ 変換前の COMPSTR 「まだ全部かなだった間のいちばん長い値」
-
-        ①が空の IME（TSF ベース）もあるので、②③を控えに持つ。
-        """
-        delay = self._IME_POLL_IDLE_MS
-        # 窓の手続きが積んだ IME の字（Tk が捨てる絵文字など）も、ここで入れる。ドロップの見回り（DROP_POLL_MS）を
-        # 1秒にしたので、そちらだけでは入るのが最大1秒遅れる（2026-11-07）
-        try:
-            q = getattr(self, '_ime_text_queue', None)
-            while q:
-                self._insert_ime_text(q.pop(0))
-            if getattr(self, '_drop_icon_pending', False):
-                # タスクバーが作り直された時の窓のアイコンも同じ（ドロップの見回りの受け持ちだった）
-                self._drop_icon_pending = False
-                self._queue_window_icons()
-        except Exception:
-            pass
-        try:
-            event_results=CorrectNoteApp._drain_ime_result_events(self)
-            self._take_ime_commits()
-            if input_work.drain_quick_readings(self):
-                # メモ欄の event_results → _on_change と同じ（遅れて届いた読み）
-                import quick_analysis
-                quick_analysis.content_changed(self)
-            pointer = getattr(self, '_typing_pointer', None)
-            import ime_watch
-            hwnd = self.editor.winfo_id()
-            active = ime_watch.composition_active(hwnd)
-            got = None
-            if active is not None and (active or self._ime_comp):
-                got = ime_watch.read_composition(hwnd)
-            if pointer is not None:
-                # This tick's owned editor observation is also enough for
-                # pointer hiding. Other focused panes still query their own IME.
-                pointer.poll_composition((self.editor, hwnd, active,
-                    (got or {}).get('comp') or ''))
-            if active is None and self._ime_comp:
-                delay = self._IME_POLL_ACTIVE_MS
-            if active is not None and (active or self._ime_comp):
-                # 変換中か、**いま確定した直後**。今回の4値を使う。
-                if got is None:
-                    # An unreadable context is not an IME commit event.
-                    delay = self._IME_POLL_ACTIVE_MS
-                else:
-                    comp = got.get('comp') or ''
-                    reading = got.get('comp_reading') or ''
-                    result = got.get('result') or ''
-                    if comp:
-                        if not self._ime_comp:
-                            self._ime_origin_work=input_work.token(self)
-                            self._ime_inserted_range=(None,None)
-                        delay = self._IME_POLL_ACTIVE_MS
-                        self._ime_comp = comp
-                        # **COMPSTR は変換すると漢字に変わる。** まだ全部
-                        # かなだった間のいちばん長い値を控えておく（③）。
-                        if ime_readings_kana(comp) \
-                                and len(comp) >= len(self._ime_first_kana):
-                            self._ime_first_kana = comp
-                        # 確定する前から、その句が入った行を子に補正させておく
-                        # （ime_speculation・2026-10-17）。確定が同じなら答えが先にある。
-                        try:
-                            import ime_speculation
-                            ime_speculation.speculate(
-                                self, comp, reading or self._ime_comp_reading
-                                or self._ime_first_kana)
-                        except Exception:
-                            pass
-                    if reading:
-                        self._ime_comp_reading = reading
-                    # **文節ごとに何度も確定する**ことがある（項目48-GX）。
-                    # `RESULTSTR`／`RESULTREADSTR` は確定のたびに対で来る
-                    # ので、変わったらその場で覚える。
-                    if result and result != self._ime_last_result:
-                        self._ime_last_result = result
-                        self._remember_ime_pair(
-                            result, got.get('result_reading') or '')
-                    if active:
-                        delay = self._IME_POLL_ACTIVE_MS
-                    if not comp and self._ime_comp and active is False:
-                        # 確定または取消。RESULTSTRを取り逃した場合だけ、
-                        # この変換で本文へ入った範囲と直前値を照合する。
-                        if not result:
-                            self._remember_ime_pair(
-                                self._ime_comp,
-                                self._ime_comp_reading or self._ime_first_kana,
-                                require_insertion=True)
-                        self._ime_comp = ''
-                        self._ime_origin_work=None
-                        self._ime_comp_reading = ''
-                        self._ime_first_kana = ''
-                        self._ime_last_result = ''
-                        # IME may commit ASCII without a corresponding KeyRelease.
-                        self._on_change()
-                        event_results=False
-            if event_results:self._on_change()
-            # Reuse this watcher when result projection was deferred by IME.
-            # Do not keep postponing an already scheduled analysis callback.
-            # A conversion left behind while CorrectNote is not in front no longer
-            # holds it either (2026-10-19, ime_watch.composition_live).
-            if ((active is False or (active and ime_watch.app_behind()))
-                    and getattr(self, '_unified_autofix_waiting_ime', False)
-                    and not getattr(self, '_after_id', None)):
-                self._after_id = self.root.after(300, self._analyze_if_changed)
-        except Exception:
-            pass    # 見張りが落ちても、メモは打てる
-        try:
-            self._ime_watch_id = self.root.after(
-                delay, self._ime_reading_tick)
-        except Exception:
-            self._ime_watch_id = None
-
-    def _remember_ime_pair(self, surface, reading, require_insertion=False,
-                           bind_occurrence=True):
-        """
-        (表記 → 打った読み) を1つ覚える。
-
-        読みは**半角カタカナで返る**ので、`ime_readings` 側で
-        NFKC → ひらがなに直してから入る（**素通しすると静かに
-        効かなくなる**・項目48-GX）。
-
-        読みの意味が変わるとIME保存対の版が進む。同じ読みを再確定
-        しただけでは進めない。解析時は、その行が実際に引いた読みの
-        変化を照合し、無関係な行と先読みの完了部分を保持する。
-        """
-        import analysis_work_app as input_work
-        if not surface:
-            return
-        if os.environ.get('CN_IME_MIXED_PROBE') == '1':
-            # 確かめ用の読むだけの記録（ime_mixed_probe・2026-11-13）。英字の有無と長さだけで、文字は残さない
-            try:
-                import ime_mixed_probe
-                ime_mixed_probe.note(data_dir(), surface, reading, self.settings.get('input_method'),
-                                     fallback=require_insertion)
-            except Exception:
-                pass
-        try:
-            origin=getattr(self,'_ime_origin_work',None)
-            inserted=(bind_occurrence and origin is not None and input_work.remember(
-                self,surface,reading,since=origin))
-            # Empty composition can also mean cancellation. Its last value
-            # supplies a fallback pair only when this composition inserted it.
-            # An explicit RESULTSTR/RESULTREADSTR remains valid before Tk insert.
-            if require_insertion and not inserted:return
-            if self.ime_readings.remember(surface, reading):
-                self._ime_pairs_dirty = True
-            elif (self.settings.get('input_method') == 'romaji'
-                  and getattr(self.ime_readings, 'remember_mixed', None) is not None
-                  and self.ime_readings.remember_mixed(surface, reading)):
-                # 英字まじりの打った読み（ローマ字入力で母音の付かない子音が英字のまま残った確定・2026-11-14）。
-                # かなだけの表とは別の入れ物。CN_IME_MIXED=0 なら remember_mixed が覚えない
-                self._ime_pairs_dirty = True
-        except Exception:
-            pass
+    def _remember_ime_pair(self, *args, **kwargs):
+        # キー入力と IME の受け口（input_intake・2026-11-26 AI分析 11-25 版 第3章の3）。中身は input_intake に移した
+        return input_intake._remember_ime_pair(self, *args, **kwargs)
 
     def _choose_layout(self, layout):
         if layout not in LAYOUT_LABELS:
@@ -21643,7 +22142,7 @@ class CorrectNoteApp:
                 state=('disabled' if current == LAYOUT_UNIFIED
                        else 'normal'))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._update_layout_buttons#1')
 
     def _apply_layout(self, reanalyze=True):
         if not self._layout_is_unified():
@@ -21655,7 +22154,7 @@ class CorrectNoteApp:
             try:
                 self._apply_decor()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_layout#1')
         try:
             if unified:
                 self._result_pane.grid_remove()
@@ -21668,7 +22167,7 @@ class CorrectNoteApp:
                 self._body.grid_columnconfigure(1, weight=1, uniform='pane')
                 self.editor_header.config(text=self.EDITOR_HEADER_TEXT)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._apply_layout#2')
         self._update_header_visibility(self.editor.yview()[0])
         if reanalyze:
             self._clear_f2_target()
@@ -21844,6 +22343,10 @@ class CorrectNoteApp:
                 ui_projection.start_writing(self.result_view)
                 try:
                     ui_projection.replace_text(self.result_view, old_text, text)
+                    if not self._pane_rows_ok(len(self.line_texts)):
+                        # 差分の置き換えで行の数が合わない時は、欄の字を丸ごと入れ直す（CN_PANE_ROWS_GUARD・2026-12-01）
+                        self.result_view.delete('1.0', 'end')
+                        self.result_view.insert('1.0', text)
                 finally:
                     ui_projection.stop_writing(self.result_view)
                 self._restore_result_interaction(interaction)
@@ -21903,17 +22406,17 @@ class CorrectNoteApp:
                 try:
                     colors._paint_visible_now()
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._render_corrected#1')
         try:
             self._paint_whitespace()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._render_corrected#2')
         # Undo の下線を補正欄に引き直す（描き直しでタグが消えるため・choice_undo.mirror・2026-11-01）
         try:
             import choice_undo
             choice_undo.mirror(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._render_corrected#3')
         # state の切り替えで焦点が動いてしまった場合は戻す。
         # メモ欄に焦点があった場合だけを対象にする
         # （元々どこにも焦点が無かった／別のダイアログにあった場合まで
@@ -21923,7 +22426,7 @@ class CorrectNoteApp:
                 if self.root.focus_get() is not self.editor:
                     self.editor.focus_set()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._render_corrected#4')
 
     # ------------------------------------------------------------
     # 補正結果のクリックによる確定・除外
@@ -21979,7 +22482,7 @@ class CorrectNoteApp:
                         try:
                             got += int(w.cget(k))
                         except Exception:
-                            pass
+                            _quiet('app.CorrectNoteApp._get_line_height#1')
                 except Exception:
                     got = 20
             # 俯瞰では 9px ほどになる。**下限を 10 にしない**
@@ -22058,7 +22561,7 @@ class CorrectNoteApp:
                     try:
                         widget.tag_remove('sel', '1.0', 'end')
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp._drag_motion#1')
                 # **掴んでいる間はカーソルを隠す**（項目48-JQ・下の
                 # `_edge_warp` の説明。隠れていれば戻すのが見えない）。
                 self._scroll_cursor_hide(widget)
@@ -22195,7 +22698,7 @@ class CorrectNoteApp:
                         int(widget.winfo_rooty() + y)):
                     return 'sync'
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._warp_pointer#1')
         try:
             widget.event_generate('<Motion>', warp=True, x=x, y=y)
             return 'async'
@@ -22209,6 +22712,12 @@ class CorrectNoteApp:
         戻せた・戻そうとした時は True（この歩は数えない）。カーソルを戻せない道具（no_warp）では何もしない。"""
         if d.get('no_warp'):
             return False
+        # 戻している最中の入り直しは戻さない（2026-11-26）。SetCursorPos で戻せない時（見えない机など）は Tk の warp の
+        # Motion がその場で動きの束縛を呼び、まだ外にいるカーソルを見てまた戻す…で呼び出しが尽きて落ちた。
+        # CN_DRAG_WARP_NO_REENTER=0 で前の形
+        guard = os.environ.get('CN_DRAG_WARP_NO_REENTER') != '0'
+        if guard and d.get('_warping'):
+            return False
         try:
             px = int(widget.winfo_pointerx() - widget.winfo_rootx())
             width = int(widget.winfo_width()); height = int(widget.winfo_height()); py = int(py)
@@ -22217,7 +22726,13 @@ class CorrectNoteApp:
         except Exception:
             return False
         y = min(max(py, height // 4), height - height // 4)
-        got = self._warp_pointer(widget, width // 2, y)
+        if guard:
+            d['_warping'] = True
+        try:
+            got = self._warp_pointer(widget, width // 2, y)
+        finally:
+            if guard:
+                d['_warping'] = False
         if not got:
             return False
         try:
@@ -22319,7 +22834,7 @@ class CorrectNoteApp:
                     xlo = max(xlo, area[0] + 1 - left)
                     xhi = min(xhi, area[2] - 2 - left)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._edge_warp#1')
             if xhi < xlo:
                 return
             _x = max(xlo, min(xhi, _x))
@@ -22434,7 +22949,7 @@ class CorrectNoteApp:
             try:
                 got.extend(toc.widgets())
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._scroll_panes#1')
         return got
 
     def _scroll_cursor_hide(self, widget):
@@ -22471,7 +22986,7 @@ class CorrectNoteApp:
             try:
                 self._set_pane_cursor(widget, old)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._scroll_cursor_restore#1')
 
     def _restore_pointer(self, d):
         """
@@ -22599,7 +23114,7 @@ class CorrectNoteApp:
                 try:
                     w.config(font=font)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._overview_fonts#1')
                 # **行間も一緒に詰める**（うにさんの指定・2026-08-28
                 # 2度目。字だけ小さくしても余白は残る——下の説明）
                 self._overview_tighten(w, name, tight=bool(size))
@@ -22622,7 +23137,7 @@ class CorrectNoteApp:
                         self._sync_partner_to_line(self.editor,
                                                    self.result_view)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._overview_fonts#2')
         except Exception:
             self._syncing = was_syncing
             raise
@@ -22653,7 +23168,7 @@ class CorrectNoteApp:
                 g.font = font
                 g.redraw()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._overview_fonts#3')
         # 未変換の文字の字も、いまの字に合わせ直す（項目48-LO）
         self._set_ime_font()
         try:
@@ -22661,7 +23176,7 @@ class CorrectNoteApp:
             self.v_scrollbar.set(first, last)
             self._update_header_visibility(first)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._overview_fonts#4')
 
     def _overview_tighten(self, widget, name, tight):
         """
@@ -22698,7 +23213,7 @@ class CorrectNoteApp:
             try:
                 widget.config(**old)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._overview_tighten#1')
 
     def _overview_settle(self, top, was_syncing, moved=None):
         """
@@ -22731,7 +23246,7 @@ class CorrectNoteApp:
                 self.result_gutter.redraw()     # 大きい字の間隔のまま残さない
                 self.root.after_idle(self._align_pane_rows)     # 右が先に見えてから
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._overview_settle#1')
         try:
             # この置き直しは報せが尽きた合間に走る。それまでに掴みで動かしていれば、字を替えた時の行へ戻さない
             if top is not None and moved == getattr(self, '_view_moved_count', 0) or moved is None and top is not None:
@@ -22739,7 +23254,7 @@ class CorrectNoteApp:
                 if not self._layout_is_unified():
                     self._sync_partner_to_line(self.editor, self.result_view)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._overview_settle#2')
         self._syncing = was_syncing
         try:
             first, last = self.editor.yview()
@@ -22748,7 +23263,7 @@ class CorrectNoteApp:
             self.editor_gutter.sync_yview(first, last)
             self.result_gutter.sync_yview(*self.result_view.yview())
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._overview_settle#3')
         # 補正欄の組み直しの報せが尽きるまで、逆流の門は閉じたまま
         def _open():
             self._font_swap = False
@@ -22780,7 +23295,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._overview_cancel_exit#1')
 
     def _overview_enter(self, event, widget):
         """俯瞰に入る（右ダブルクリックを押した瞬間）。"""
@@ -22806,7 +23321,7 @@ class CorrectNoteApp:
             _overview_fast.bookmark_rows_on(self, [w for w in (self.editor, getattr(self, 'result_view', None))
                                                    if w is not None])
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._overview_enter#1')
         self._overview['shown_at'] = time.monotonic()
         self._ov_dest_start()        # 移る範囲の枠（項目48-LH）
         # 掴みを**最初から scroll の型で**置く（判定の8画素を待たない）
@@ -22828,7 +23343,7 @@ class CorrectNoteApp:
             import overview_fast as _overview_fast
             _overview_fast.watch_right_button(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._overview_enter#2')
         return 'break'
 
     def _overview_exit(self):
@@ -22864,7 +23379,7 @@ class CorrectNoteApp:
             _overview_fast.bookmark_rows_off([w for w in (self.editor, getattr(self, 'result_view', None))
                                               if w is not None])
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._overview_exit#1')
         self._overview_fonts(None)
         # 折り返しの境目が変わるので、空白の印は塗り直す（項目48-II）
         self._schedule_whitespace_paint()
@@ -22879,7 +23394,7 @@ class CorrectNoteApp:
                             borderwidth=OVERVIEW_DEST_BORDER,
                             relief='solid')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._ov_dest_start#1')
         self._ov_dest_lines = None
         self._ov_dest_job = None
         self._ov_dest_tick()
@@ -22911,7 +23426,7 @@ class CorrectNoteApp:
                 w.tag_add(OVERVIEW_DEST_TAG,
                           f'{rng[0]}.0', f'{rng[1] + 1}.0')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._ov_dest_tick#1')
         try:
             self._ov_dest_job = self.root.after(60, self._ov_dest_tick)
         except Exception:
@@ -22960,7 +23475,7 @@ class CorrectNoteApp:
                 off -= take
                 fwd += take
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._ov_absorb#1')
         self._ov_aim_off = off
         return fwd
 
@@ -22971,7 +23486,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._ov_dest_stop#1')
         self._ov_dest_job = None
         self._ov_dest_lines = None
         w = getattr(self, 'editor', None)
@@ -22979,7 +23494,7 @@ class CorrectNoteApp:
             try:
                 w.tag_remove(OVERVIEW_DEST_TAG, '1.0', 'end')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._ov_dest_stop#2')
 
     # 右の二度押しと見なす間（ms）と、ずれ（px）。Tk の `<Double-Button-3>` と同じ値
     RIGHT_DOUBLE_MS = 500
@@ -23045,6 +23560,15 @@ class CorrectNoteApp:
         ある（統合レイアウトのメモ欄・補正欄）。
         """
         self._close_dropdown()
+        if os.environ.get('CN_OVERVIEW_DROP_F5_WAIT') != '0':
+            # 1回目の右クリックで子の答えを待っている一覧（f5_async）も取り消す（2026-11-26・俯瞰の待ち）。前は答えが
+            # 届いた時に、俯瞰の最中に一覧を作って開き（3,000行で 0.17〜0.34 秒止まる）、すぐ閉じていた。
+            # CN_OVERVIEW_DROP_F5_WAIT=0 で前の形
+            try:
+                import f5_async
+                f5_async.cancel(self)
+            except Exception:
+                _quiet('app.CorrectNoteApp._on_right_double#2')
         scrolled = getattr(self, '_r3_scrolled_at', None)
         self._r3_scrolled_at = None
         if scrolled is not None and time.monotonic() - scrolled < self.RIGHT_AFTER_SCROLL_S:
@@ -23064,7 +23588,7 @@ class CorrectNoteApp:
                     self._overview_exit()
                 return overview_fast.install(self).enter(event, widget)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_right_double#1')
         return self._overview_enter(event, widget)
 
     def _on_editor_release(self, event):
@@ -23083,7 +23607,7 @@ class CorrectNoteApp:
         try:
             self.root.tk.call('tk::CancelRepeat')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_editor_release#1')
         was_scroll = self._drag_release(event, self.editor)
         if was_scroll:
             self.editor.focus_set()
@@ -23118,7 +23642,7 @@ class CorrectNoteApp:
                 try:
                     self.editor.tag_remove('sel', '1.0', 'end')
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._on_editor_release#2')
                 self._pick_insert(picked)
                 return 'break'
 
@@ -23226,7 +23750,7 @@ class CorrectNoteApp:
             if widget.tag_ranges('sel'):
                 widget.delete('sel.first', 'sel.last')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._ime_fkey_insert#1')
         try:
             widget.insert('insert', ch)
             widget.see('insert')
@@ -23284,7 +23808,7 @@ class CorrectNoteApp:
             import f3_search
             if f3_search.handle(self,widget):return 'break'
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_f3_return#1')
         widget.event_generate('<Return>')
         return 'break'
 
@@ -23496,16 +24020,86 @@ class CorrectNoteApp:
     def _on_paste_while_converting(self, path):
         try:widget = self.root.nametowidget(str(path))
         except (KeyError, tk.TclError):return ''
+        # 貼り付けを来た順に（2026-11-25 13:19Z うにさん「まとめて対応して」・CN_PASTE_IN_ORDER）。前の貼り付けが確定を
+        # 待っている間（確定の直後でまだ貼っていない間を含む）・F5 の括弧の確定を待っている間に来た貼り付けは、捨てず、
+        # 先に貼らず、後ろに並べて順に貼る。前は F5 の確定待ちに来た貼り付けが捨てられ、確定の直後（約10ms）に来た
+        # 2回目が1回目より先に貼られていた
+        ordered = os.environ.get('CN_PASTE_IN_ORDER') != '0'
+        replaying = getattr(self, '_paste_replaying', False)
+        if ordered and not replaying:
+            queue = self.__dict__.setdefault('_paste_queue', [])
+            if queue or self._paste_outstanding_now() or getattr(self, '_pending_bracket_composition', None) is not None:
+                queue.append(widget)
+                self._schedule_paste_drain()
+                return 'break'
         from types import SimpleNamespace
         event = SimpleNamespace(widget=widget, keysym='', char='', state=0, keycode=0)
-        again = lambda _event:widget.event_generate('<<Paste>>')
-        if self._wait_for_landing_commit(event, again) or self._commit_composition_first(event, again):
+        if ordered:
+            def again(_event, widget=widget):
+                self._paste_outstanding = max(0, getattr(self, '_paste_outstanding', 0) - 1)
+                self._paste_now(widget)
+                self._schedule_paste_drain()
+        else:
+            again = lambda _event:widget.event_generate('<<Paste>>')
+        if not replaying and (self._wait_for_landing_commit(event, again) or self._commit_composition_first(event, again)):
+            if ordered:
+                import time
+                self._paste_outstanding = getattr(self, '_paste_outstanding', 0) + 1
+                self._paste_outstanding_at = time.monotonic()
             return 'break'
         try:
             widget.mark_set(self.PASTE_START_MARK, 'insert');widget.mark_gravity(self.PASTE_START_MARK, 'left')
         except tk.TclError:
             pass
         return ''
+
+    PASTE_OUTSTANDING_S = 3.0      # 確定待ちの貼り付けがこれより長く戻らない時（確定が届かなかった）は待つのをやめる
+    PASTE_DRAIN_MS = 15
+
+    def _paste_outstanding_now(self):
+        import time
+        if getattr(self, '_paste_outstanding', 0) <= 0:
+            return False
+        if time.monotonic() - getattr(self, '_paste_outstanding_at', 0.0) > self.PASTE_OUTSTANDING_S:
+            self._paste_outstanding = 0
+            return False
+        return True
+
+    def _paste_now(self, widget):
+        """並べた貼り付けを今貼る（Tk の貼り付けそのもの。変換中の確定の道は通さない）。"""
+        self._paste_replaying = True
+        try:
+            widget.event_generate('<<Paste>>')
+        except tk.TclError:
+            pass
+        finally:
+            self._paste_replaying = False
+
+    def _schedule_paste_drain(self):
+        if getattr(self, '_paste_drain_job', None) is not None or not getattr(self, '_paste_queue', None):
+            return
+        try:
+            self._paste_drain_job = self.root.after(self.PASTE_DRAIN_MS, self._drain_pastes)
+        except Exception:
+            self._paste_drain_job = None
+
+    def _drain_pastes(self):
+        """並べた貼り付けを来た順に1つずつ（前の貼り付け・F5 の確定が済んでから）。"""
+        self._paste_drain_job = None
+        queue = getattr(self, '_paste_queue', None)
+        if not queue:
+            return
+        if self._paste_outstanding_now() or getattr(self, '_pending_bracket_composition', None) is not None:
+            self._schedule_paste_drain()
+            return
+        widget = queue.pop(0)
+        try:
+            alive = widget.winfo_exists()
+        except tk.TclError:
+            alive = False
+        if alive:
+            self._paste_now(widget)
+        self._schedule_paste_drain()
 
     # 貼り付けた直後の括弧キー（2026-10-23 うにさん「貼り付けた直後に F2 を押したら、貼り付けた範囲を
     # 括弧で囲む」）。貼った範囲を、IME で確定した直後の文字と同じ「ひとまとまり」（_start_commit_run）に
@@ -23603,7 +24197,7 @@ class CorrectNoteApp:
                     if focused.winfo_toplevel() is qwin:
                         return self._on_quick_f1(event)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._on_pick_key#1')
             if focused is not self.editor:
                 return None
         self.toggle_pick_mode()
@@ -24003,7 +24597,7 @@ class CorrectNoteApp:
                     if ime_watch.composition_active(editor.winfo_id()):
                         self._arm_bracket_exit(close_ch,editor)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._wrap_with_brackets#1')
             editor.tag_remove('sel', '1.0', 'end')
             editor.focus_set()
             self._after_ime_char_insert(editor)
@@ -24081,6 +24675,13 @@ class CorrectNoteApp:
         pending = getattr(self, '_pending_bracket_composition', None)
         if pending is not None:
             # An F2 commit (then) is neither wrapped nor cycled by F5.
+            if (then is not None and pending.get('then') is not None
+                    and os.environ.get('CN_PASTE_DURING_COMP') != '0'):
+                # 確定を待っている間の2つ目の貼り付け（F4・単語帳も）: 捨てずに、1つ目の後に続けて行う（2026-11-25 09:00Z
+                # うにさん・AI分析 #18「変換中に Ctrl+V を2回押すと、2回目が捨てられる」）。CN_PASTE_DURING_COMP=0 で前の形
+                first = pending['then']
+                pending['then'] = lambda first=first, then=then:(first(), then())
+                return True
             if then is not None or pending.get('then') is not None:return True
             if pending['kind'] == kind:self._clear_pending_bracket_composition()
             else:pending.update(kind=kind, pair=pair)
@@ -24122,7 +24723,7 @@ class CorrectNoteApp:
         # 押したキーが届いて確定を頼んだことを見えるようにする（2026-10-22。変換候補の間の
         # キーが届いているかを、記録を取らずに画面で分かるように）
         try:self.status.config(text='変換中の文字を確定しています…')
-        except Exception:pass
+        except Exception:_quiet('app.CorrectNoteApp._complete_bracket_composition#1')
         return True
 
     def _finish_bracket_composition(self, pending):
@@ -24141,7 +24742,7 @@ class CorrectNoteApp:
             else:
                 self._clear_pending_bracket_composition()
                 try:self.status.config(text='変換中の文字の確定を待ちましたが、届きませんでした')
-                except Exception:pass
+                except Exception:_quiet('app.CorrectNoteApp._finish_bracket_composition#1')
             return
         # Wrap only the actual committed range. Never insert preedit guesses;
         # actual result delivery retains readings and undo history.
@@ -24190,7 +24791,7 @@ class CorrectNoteApp:
         try:
             self._bracket_widget(widget).edit_separator()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._bracket_undo_separator#1')
 
     def _arm_bracket_exit(self, close_ch, widget=None):
         """
@@ -24253,7 +24854,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(self._bracket_exit_job)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._maybe_exit_bracket#1')
         self._bracket_exit_job = self.root.after(
             self.BRACKET_EXIT_SETTLE_MS, self._exit_bracket_now)
 
@@ -24391,7 +24992,7 @@ class CorrectNoteApp:
         try:
             self.root.after(25, lambda: self._reinput_f6_ime_commit(widget, owner, 0))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._reinput_f6_ime#1')
         return None
 
     def _reinput_f6_ime_commit(self, widget, owner, tries):
@@ -24410,11 +25011,11 @@ class CorrectNoteApp:
                 self.root.after(25, lambda: self._reinput_f6_ime_commit(widget, owner, tries + 1))
                 return
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._reinput_f6_ime_commit#1')
         try:
             owner.finish()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._reinput_f6_ime_commit#2')
 
     def _reinput_f6_finish(self, widget, keysym):
         """再入力変換の途中（範囲を開いて、変換を選んでいる間）に F6: 範囲をひらがな（開いた時の読み）にして終える
@@ -24514,7 +25115,7 @@ class CorrectNoteApp:
             target.tag_add('f2_focus', f'{row}.0+{start}c', f'{row}.0+{start + len(converted)}c')
             target.tag_raise('f2_focus')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._reconversion_transform#1')
         self._after_f2_edit(target)
         return True
 
@@ -24721,7 +25322,7 @@ class CorrectNoteApp:
                                   activebackground=self._pick_button_pressed[0],
                                   activeforeground=self._pick_button_pressed[1])
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._show_quote_mode#1')
         self._apply_quote_tint()
 
     def _apply_quote_tint(self):
@@ -24737,12 +25338,12 @@ class CorrectNoteApp:
                     widget.configure(bg=color)
                     changed = True
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_quote_tint#1')
         if changed and getattr(getattr(self, 'editor', None), '_correctnote_paper', None) is not None:
             try:
                 self._apply_decor()      # 裏の絵（装飾）も、その地の色で描き直す
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._apply_quote_tint#2')
 
     def toggle_pick_mode(self, calculate=True):
         """
@@ -24797,7 +25398,7 @@ class CorrectNoteApp:
             if prev and ord(prev) > 0x7f and not prev.isspace():
                 mark = '＝'
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_equal_key#1')
         try:
             self.editor.insert('insert', mark)
         except Exception:
@@ -24812,7 +25413,7 @@ class CorrectNoteApp:
             self.editor.mark_set(self._PICK_EQUALS_END, 'insert')
             self.editor.mark_gravity(self._PICK_EQUALS_END, 'right')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_equal_key#2')
         self._start_pick_mode(via_equals=True)
         return 'break'
 
@@ -24950,7 +25551,7 @@ class CorrectNoteApp:
                           else 'insert')
             dest.mark_gravity(self._PICK_MARK, 'left')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._start_pick_mode#1')
         # 変換中に入ったら、確定した文字はこの印の位置に入る。その後ろへ引用するよう、
         # 確定が届いたら印を確定の後ろへ送る（_follow_commit_with_pick・2026-10-22）
         self._pick_after_composition = (dest if not self._pick_had_selection
@@ -24986,7 +25587,7 @@ class CorrectNoteApp:
                 self._quick_win.title('簡易入力【引用モード】'
                                       'クリックまたは範囲選択＋Enterで引用')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._start_pick_mode#2')
 
         # 「=」経由のときは、メモ欄の次のキー入力を監視する。
         # モード中に別の文字を打ったら、それは「記号の=を打ちたかった
@@ -25021,7 +25622,7 @@ class CorrectNoteApp:
         try:
             widget.tag_remove('sel', '1.0', 'end')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._pick_lines#1')
         self._pick_insert(text)
 
     def _close_find_from_main_escape(self,event):
@@ -25031,7 +25632,7 @@ class CorrectNoteApp:
             if widget is not None and widget.winfo_toplevel() is not self.root:
                 return False
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._close_find_from_main_escape#1')
         closed=False
         if getattr(self,'_find_dialog',None) is not None:
             self._close_find_dialog()
@@ -25102,7 +25703,7 @@ class CorrectNoteApp:
                 if ime_watch.composition_active(widget.winfo_id()):
                     return None
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_pick_mode_keypress#1')
             try:
                 ranges = widget.tag_ranges('sel')
                 selected = widget.get(ranges[0], ranges[-1]) if ranges else ''
@@ -25222,7 +25823,7 @@ class CorrectNoteApp:
                 if widget.selection_present():
                     widget.delete('sel.first', 'sel.last')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_ime_ascii_key#1')
         try:
             widget.insert('insert', ch)
         except Exception:
@@ -25369,7 +25970,7 @@ class CorrectNoteApp:
             if f5_async.defer_quick(self, event):
                 return 'break'
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_quick_f2#1')
         got = self._on_quick_f2_open(event)
         reinput.hide_cursor_for_reconvert(self)
         return got
@@ -25484,14 +26085,14 @@ class CorrectNoteApp:
             if 0 <= home[1] < len(units):
                 self._show_quick_unit_candidates(home[0], units[home[1]])
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._quick_f2_move#1')
         try:
             self.status.config(
                 text=(('最後の語まで来ました' if delta > 0
                        else '最初の語まで遡りました') if ended
                       else '候補の出る語が見つかりませんでした'))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._quick_f2_move#2')
         return 'break'
 
     def _quick_f2_next_stop(self, row, idx, delta):
@@ -25532,7 +26133,7 @@ class CorrectNoteApp:
             if box:
                 ev.x, ev.y = box[0], box[1] + box[3]
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._show_quick_unit_candidates#1')
         try:
             ev.x_root = tw.winfo_rootx() + ev.x
             ev.y_root = tw.winfo_rooty() + ev.y
@@ -25549,7 +26150,7 @@ class CorrectNoteApp:
                        f"{row}.0+{unit['start']}c", f"{row}.0+{unit['end']}c")
             tw.tag_raise('f2_focus')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._show_quick_unit_candidates#2')
         # **本体と同じ記憶を持たせる**（うにさんの指定・2026-08-11・C-5）。
         #
         # うにさんの報告:「簡易入力だと、F2で単語を選択した後、
@@ -25663,7 +26264,7 @@ class CorrectNoteApp:
             try:
                 text_widget.tag_remove('sel', '1.0', 'end')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_quick_pick_click#1')
             self._pick_insert(picked)
             return 'break'
         return None
@@ -25724,7 +26325,7 @@ class CorrectNoteApp:
             if name:
                 return str(name)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._sel_anchor_mark#1')
         return 'tk::anchor' + str(widget)
 
     def _on_shift_click_anchor(self, event):
@@ -25784,7 +26385,7 @@ class CorrectNoteApp:
             else:
                 w.mark_set(mark, 'insert')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_shift_click_anchor#1')
         return None
 
     def _end_pick_mode(self, keep_equals=True):
@@ -25853,14 +26454,14 @@ class CorrectNoteApp:
                 dest.delete(self._PICK_EQUALS_START,
                            self._PICK_EQUALS_END)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._end_pick_mode#1')
         for mark in (self._PICK_MARK, self._PICK_EQUALS_START,
                     self._PICK_EQUALS_END,
                     self._PICK_SEL_START, self._PICK_SEL_END, self._PICK_CALC_END):
             try:
                 dest.mark_unset(mark)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._end_pick_mode#2')
         self._pick_had_selection = False
         self._pick_target = 'editor'
         self._pick_origin_tab = None
@@ -25873,7 +26474,7 @@ class CorrectNoteApp:
             try:
                 self.editor.tag_remove('hover', '1.0', 'end')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._end_pick_mode#3')
         for w in (self.result_view, self.editor):
             # 形を変える道は1か所に通す（`_set_pane_cursor`・学び22）
             self._set_pane_cursor(
@@ -25885,19 +26486,19 @@ class CorrectNoteApp:
             if getattr(self, '_quick_win', None) is not None:
                 self._quick_win.title('簡易入力')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._end_pick_mode#4')
         # モード中に書き換えた見出しを元に戻す。
         # レイアウトによって書き換えた先が違うので、両方戻す。
         try:
             self.result_header.config(text=self.RESULT_HEADER_TEXT, fg=MUTED)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._end_pick_mode#5')
         try:
             self.editor_header.config(
                 text=(self.UNIFIED_HEADER_TEXT if self._layout_is_unified()
                       else self.EDITOR_HEADER_TEXT), fg=MUTED)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._end_pick_mode#6')
         self._pick_header = None
         # モード終了直後、今のスクロール位置に応じて見出しの
         # 表示・非表示を改めて評価する。上でモード中の案内文を
@@ -25906,7 +26507,7 @@ class CorrectNoteApp:
         try:
             self._update_header_visibility(self.editor.yview()[0])
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._end_pick_mode#7')
         self._show_quote_mode(False)
         # ステータス欄も、モード中の表示のまま残さない。
         # 見出しは戻しても状態欄が「語を拾うモードです」のままだと、
@@ -25915,7 +26516,7 @@ class CorrectNoteApp:
             if self.status.cget('text') in ('語を拾うモードです', '箇条書きモードです'):
                 self.status.config(text='')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._end_pick_mode#8')
         if resume_quick and getattr(self,'_quick_text',None) is not None:
             self._on_quick_change()
             import quick_analysis
@@ -26067,7 +26668,7 @@ class CorrectNoteApp:
             import ime_watch
             if ime_watch.composition_active(widget.winfo_id()):return False
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._calc_followup_enter#1')
         quick=state['quick']
         session=getattr(self,'session',None)
         if not quick and session is not None and session.current() is not state['tab']:
@@ -26322,8 +26923,13 @@ class CorrectNoteApp:
                     self._reinput_caret_flash(inst.widget)
             return got
 
+        filter_in_reinput = keep_ascii and os.environ.get('CN_REINPUT_WRITE_FILTER') != '0' and hasattr(inst, 'write_filter')
+        if filter_in_reinput:
+            # 字の幅を戻す決まりは、再入力変換の書く所へ渡す（中を差し替えない・CN_REINPUT_WRITE_FILTER=0 で前の形＝包む）
+            inst.write_filter = _keep_typed_ascii
+
         def write(*args, **kwargs):
-            if keep_ascii and args and inst.state is not None:
+            if keep_ascii and not filter_in_reinput and args and inst.state is not None:
                 args = (_keep_typed_ascii(inst.state.get('original'), args[0]),) + tuple(args[1:])
             got = real_write(*args, **kwargs)
             if big and inst.state is not None:
@@ -26377,7 +26983,7 @@ class CorrectNoteApp:
                     if ime.available:
                         hits = [ch for ch in hits if (ime.phonetic(ch) or '') == kana] or hits
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._reinput_counter_choices#1')
             hits.sort(key=lambda ch: (not kanji_readings.is_everyday(ch), chars.index(ch)))
             out = [digits + ch + tail for ch in [word] + [c for c in hits if c != word][:20]]
         else:
@@ -26408,7 +27014,7 @@ class CorrectNoteApp:
             try:
                 emphasis_font.apply(w, START, END, factor, self._REINPUT_EMPHASIS)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._reinput_emphasize#1')
         self._reinput_rows_changed(w)
 
     def _reinput_unemphasize(self, inst):
@@ -26425,14 +27031,14 @@ class CorrectNoteApp:
             try:
                 self._schedule_whitespace_paint(delay=1)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._reinput_rows_changed#1')
         elif w is getattr(self, '_quick_text', None):
             resize = getattr(self, '_queue_quick_resize', None)     # 大きい字が簡易入力の窓に収まるように
             if callable(resize):
                 try:
                     resize()
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._reinput_rows_changed#2')
 
     def _reinput_caret_flash(self, widget):
         guides = getattr(self, '_editor_guides', None)
@@ -26442,7 +27048,7 @@ class CorrectNoteApp:
         try:
             begin(widget)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._reinput_caret_flash#1')
 
     def _ensure_cursor_hider(self):
         """再入力変換の間だけ矢印を隠す reinput.CursorHider を、抜ける時に打鍵側（TypingPointer）へ引き渡す形にして先に置く
@@ -26454,7 +27060,7 @@ class CorrectNoteApp:
             from reinput import CursorHider
             self._cursor_hider = _handoff_cursor_hider(CursorHider)(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._ensure_cursor_hider#1')
 
     def _bind_typing_pointer(self, widget):
         from typing_pointer import TypingPointer
@@ -26530,7 +27136,7 @@ class CorrectNoteApp:
         try:
             widget.config(cursor=shape)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._set_pane_cursor#1')
 
     def _suppress_pick_hover(self, event, widget):
         """While a quote range is dragged, leave only the selection background."""
@@ -26601,7 +27207,7 @@ class CorrectNoteApp:
             if os.path.exists(DICT_INDEX_FILE):
                 os.remove(DICT_INDEX_FILE)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp.rebuild_dict_index#1')
 
         self.status.config(text='辞書索引を作成しています…（数秒かかります）')
         self.root.update_idletasks()
@@ -26754,7 +27360,7 @@ class CorrectNoteApp:
                 self.status.config(text='クリップボードに入れられなかったので、切り取りませんでした'
                                         '（文字はそのまま残しています。もう一度お試しください）')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_cut_event#1')
             return 'break'
         separators = widget.cget('autoseparators')
         try:
@@ -26771,7 +27377,7 @@ class CorrectNoteApp:
             widget.see('insert')
             self.status.config(text=f'{len(text)}文字を切り取りました')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_cut_event#2')
         return 'break'
 
     COPIED_RANGE_TAG = 'CorrectNoteCopiedRange'
@@ -26906,7 +27512,7 @@ class CorrectNoteApp:
             try:
                 self._on_quick_hotkey_fallback('insert')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._copy_selection#1')
         try:
             text = self.result_view.get('sel.first', 'sel.last')
         except Exception:
@@ -26994,7 +27600,7 @@ class CorrectNoteApp:
             if f5_async.defer_action(self, widget, opener):
                 return
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._open_candidates_soon#1')
         opener()
 
     def _on_f2_candidates(self, event=None):
@@ -27004,7 +27610,7 @@ class CorrectNoteApp:
             if f5_async.defer(self, event):
                 return 'break'
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_f2_candidates#1')
         got = self._on_f2_candidates_open(event)
         reinput.hide_cursor_for_reconvert(self)
         return got
@@ -27061,7 +27667,7 @@ class CorrectNoteApp:
                         and focused.winfo_toplevel() is qwin):
                     return self._on_quick_f2(event)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_f2_candidates_open#1')
         # 候補一覧が開いたまま F2 を連打したら、1つ左（前）の語へ
         # 遡って候補を出し直す（実機からの要望・2026-08-09。
         # 「全角文字が」で が → 文字 → 全角 と遡る）。
@@ -27368,14 +27974,14 @@ class CorrectNoteApp:
                 self._show_unit_candidates(h_row, h_units[h_idx],
                                            h_widget, h_unified, h_units)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._f2_move#1')
         try:
             self.status.config(
                 text=(('最後の語まで来ました' if delta > 0
                        else '最初の語まで遡りました') if ended
                       else '候補の出る語が見つかりませんでした'))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._f2_move#2')
         return 'break'
 
     def _f2_resized_next(self):
@@ -27577,7 +28183,7 @@ class CorrectNoteApp:
         try:
             widget.tag_remove('f2_next', '1.0', 'end')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._paint_f2_neighbors#1')
         if not cyc or getattr(self, '_f2_focus_target', None) is None:
             return
         # **もっと薄く**（うにさんの指定・2026-08-31）。地色との明るさの
@@ -27590,7 +28196,7 @@ class CorrectNoteApp:
             # 選択そのもの（f2_focus）が重なったら、濃いほうを見せる
             widget.tag_lower('f2_next', 'f2_focus')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._paint_f2_neighbors#2')
         for delta in (-1, 1):
             try:
                 got = self._f2_peek(delta)
@@ -27602,7 +28208,7 @@ class CorrectNoteApp:
             try:
                 widget.tag_add('f2_next', f'{r2}.0+{s2}c', f'{r2}.0+{e2}c')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._paint_f2_neighbors#3')
 
     def _f2_next_stop(self, row, idx, units, delta):
         """
@@ -27666,7 +28272,7 @@ class CorrectNoteApp:
             widget.after_idle(
                 lambda: self._fix_click_past_line_end(widget, x, y))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_click_past_line_end#1')
         return None
 
     def _fix_click_past_line_end(self, widget, x, y):
@@ -27714,7 +28320,7 @@ class CorrectNoteApp:
             # 直す前の位置から選択されてしまう。
             widget.mark_set('tk::anchor1', end)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._fix_click_past_line_end#1')
 
     def _clear_f2_on_click(self, event=None):
         """
@@ -27741,7 +28347,7 @@ class CorrectNoteApp:
                 _w.tag_remove('f2_focus', '1.0', 'end')
                 _w.tag_remove('f2_next', '1.0', 'end')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._clear_f2_target#1')
 
     def _on_dropdown_horizontal(self, delta):
         if getattr(self, '_f5_predict', None) is not None:
@@ -27783,7 +28389,7 @@ class CorrectNoteApp:
             try:
                 _keep.add(f5_predict.clipboard_text(self) or '')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._f5_predict_open#1')
             found = [c for c in found if c in _keep
                      or any(_ud.category(ch)[0] in 'LN' for ch in c)]
         if not found:
@@ -27841,7 +28447,7 @@ class CorrectNoteApp:
             try:
                 parts['move'](1)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._f5_predict_open#2')
         return True
 
     def _open_f5_predict_window(self, kind):
@@ -27882,7 +28488,7 @@ class CorrectNoteApp:
         try:
             w.focus_set()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._f5_predict_leave#1')
         self._f5_predict_skip = True
         try:
             if st['owner'] == 'quick':
@@ -27908,12 +28514,12 @@ class CorrectNoteApp:
             try:
                 self._on_change()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._f5_predict_insert#1')
         try:      # 次の予測を続けて出す（2026-11-21 うにさん・CN_PREDICT_CHAIN）
             import predict_chain
             predict_chain.after_insert(self, widget, owner, kind)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._f5_predict_insert#2')
 
     def _on_dropdown_horizontal_word(self, delta):
         """
@@ -27992,7 +28598,7 @@ class CorrectNoteApp:
         try:
             widget.see('insert')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._after_f2_edit#1')
         if widget is getattr(self, '_quick_text', None):
             # 簡易入力欄は <<Modified>> で拾う作りで、
             # プログラムからの書き換えでも発火する。
@@ -28000,7 +28606,7 @@ class CorrectNoteApp:
         try:
             self._on_change()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._after_f2_edit#2')
 
     def _on_dropdown_keypress(self, event):
         """
@@ -28057,7 +28663,7 @@ class CorrectNoteApp:
                     row, col = (int(v) for v in at.split('.'))
                     self._mark_typed(row, col, col + 1)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_dropdown_typed#1')
             return 'break'
         got = self._f2_editable_target()
         if got is None:
@@ -28084,12 +28690,12 @@ class CorrectNoteApp:
                 widget.edit_separator()
                 widget.configure(autoseparators=separators)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_dropdown_typed.finish#1')
             self._close_dropdown()
             try:
                 widget.focus_set()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_dropdown_typed.finish#2')
             self._after_f2_edit(widget)
         self.root.after(self.DROPDOWN_TYPING_MS, finish)
         return 'break'
@@ -28170,12 +28776,12 @@ class CorrectNoteApp:
                            f'{row}.0+{new_start}c', f'{row}.0+{new_end}c')
             widget.tag_raise('f2_focus')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_f2_range_resize#1')
         # 行き先の薄い色も引き直す（右は調整の終わりの次から）
         try:
             self._paint_f2_neighbors()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_f2_range_resize#2')
         return 'break'
 
     def _on_dropdown_delete(self, event=None):
@@ -28303,7 +28909,7 @@ class CorrectNoteApp:
                 f"{row}.0+{unit['start']}c", f"{row}.0+{unit['end']}c")
             target_widget.tag_raise('f2_focus')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._show_unit_candidates#1')
         # 括弧ボタンが「いま候補を出している語」を括れるように控える
         # （うにさんの指定・2026-08-09）。
         self._f2_focus_target = {
@@ -28318,7 +28924,7 @@ class CorrectNoteApp:
         try:
             self._paint_f2_neighbors()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._show_unit_candidates#2')
 
     def _fake_event_at(self, widget, row, unit):
         """
@@ -28379,7 +28985,7 @@ class CorrectNoteApp:
                         or abs(int(event.y_root) - _p[1]) >= 8):
                     return 'break'
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._on_editor_right_click#1')
 
         # ★★ **分割表示でも開く**（項目48-RB・2026-09-05・うにさんの
         # 指定「**入力欄の紫を右クリック**でも候補メニューを出す」）。
@@ -28390,7 +28996,43 @@ class CorrectNoteApp:
         # F2 は前から分割でもメモ欄を対象にしている（`_editor_line_units`）
         # ので、**新しい道を作るのではなく、そのマウス版を足す**。
         self._close_dropdown()
+        # 行の右の余白（字から離れた所）では候補（再変換）を開かない・選択はそのまま（2026-11-26 うにさん「離れたクリックで
+        # 再変換しない」・margin_click）。CN_RIGHT_MARGIN_NO_REINPUT=0 で前の形
+        import margin_click
+        if margin_click.in_right_margin(self.editor, event.x, event.y):
+            return 'break'
+        if self._on_link_text(self.editor, event):
+            return 'break'          # パス・URL の上では再変換の候補を出さない（子を待たずに本体で先に見る）
 
+        # 子が本体の行を解いている間は、語を探す所（行の単位を子に尋ねる・analysis_async.ask_child は子の行を取り消す）
+        # から子の合間に回す。一覧は本体にある物だけで先に出す（f5_async.defer_action・CN_DROPDOWN_ASK_NO_SUPERSEDE）
+        try:
+            import f5_async
+            if (f5_async.no_supersede_on() and not getattr(self, '_f5_attempting', False)
+                    and f5_async.defer_action(self, self.editor, lambda e=event: self._right_click_open(e),
+                                              at=(event.x_root, event.y_root + 12))):
+                return 'break'
+        except Exception:
+            _quiet('app.CorrectNoteApp._on_editor_right_click#defer')
+        return self._right_click_open(event)
+
+    def _on_link_text(self, widget, event):
+        """押した所がパス・URL・file: の URL の上か（2026-12-01 14:39Z うにさん「パスを右クリックすると、変換候補が出る。
+        出ないようにしたはず。URLでも出た」）。行の字だけで本体ですぐ見る（子の答えは待たない）。選択の範囲の再変換も、
+        押した所がリンクの上なら出さない。CN_LINK_NO_REINPUT=0 で前の形。試験: tests_links_no_reinput_20261201"""
+        if os.environ.get('CN_LINK_NO_REINPUT') == '0':
+            return False
+        try:
+            import text_links
+            index = widget.index(f'@{event.x},{event.y}')
+            row, col = _python_text_position(widget, index)
+            line = widget.get(f'{row}.0', f'{row}.end')
+            return text_links.at(line, col)
+        except Exception:
+            return False
+
+    def _right_click_open(self, event):
+        """右クリックの語（選択の中なら選択の範囲）を探して一覧を開く（_on_editor_right_click の後半）。"""
         # 選択範囲があり、かつ押した位置がその範囲の中のときだけ、
         # その範囲を単位に仕立てる。
         #
@@ -28414,7 +29056,7 @@ class CorrectNoteApp:
                 try:
                     self.editor.tag_remove('sel', '1.0', 'end')
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._on_editor_right_click#2')
                 sel = None
         if sel:
             try:
@@ -28479,6 +29121,15 @@ class CorrectNoteApp:
             return
         if self._suppress_pick_hover(event, self.editor):
             return
+        if os.environ.get('CN_PICK_HOVER_NO_CHILD_ASK') != '0':
+            # 印（背景色）だけの所: 単位の控えの無い行で子に尋ねない（ask_child は子の本体の行を取り消して待つ・2026-11-28）。
+            # 控えのある行だけに出す（オンマウスの一覧と同じ auto_candidates._units_ready）。CN_PICK_HOVER_NO_CHILD_ASK=0 で前の形
+            try:
+                import auto_candidates as _auto_candidates
+                if not _auto_candidates._units_ready(self, self.editor, event):
+                    return
+            except Exception:
+                return
         hit = self._editor_unit_under_pointer(event)
         if hit is None:
             return
@@ -28488,13 +29139,13 @@ class CorrectNoteApp:
                                 f"{row}.0+{unit['start']}c",
                                 f"{row}.0+{unit['end']}c")
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_editor_motion#1')
 
     def _on_editor_leave(self, event=None):
         try:
             self.editor.tag_remove('hover', '1.0', 'end')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_editor_leave#1')
 
     def _units_for_row(self, row):
         """
@@ -28627,7 +29278,7 @@ class CorrectNoteApp:
             try:
                 kana = normalize_marks(kana)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._halfwidth_candidates#1')
             # 日本語として読めないものは出さない。
             # 半角の記号列はたいてい意味のあるかなにならないので、
             # ここで弾かないと無関係な候補で埋まる。
@@ -28641,7 +29292,7 @@ class CorrectNoteApp:
                     if converted != target:
                         continue
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._halfwidth_candidates#2')
             push(kana, 'kana')
             # かなにできたなら、そこから漢字に直せる部分も出す
             try:
@@ -28859,7 +29510,7 @@ class CorrectNoteApp:
                 recorded = _res.get('odd_reasons')
                 src_line = _res.get('original')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._analysis_items#1')
         items.append((ANALYSIS_HEAD_WHY, None))
         try:
             rows = analysis_async.ask_child(self, dict(
@@ -29089,6 +29740,8 @@ class CorrectNoteApp:
 
     def _cached_dropdown_part(self, pane, widget, row, unit, near, compute, extra=()):
         """候補一覧のうち、語と行から作る部分（候補・品詞判定と根拠）を控えから出す。無ければ作って控える。"""
+        if getattr(self, '_dropdown_local_only', False):
+            return compute()        # 本体にある物だけで組む間（子に尋ねた所は空）: 控えない（f5_async._local_list）
         cache = getattr(self, '_dropdown_cache', None)
         if cache is None:
             from dropdown_cache import DropdownCache
@@ -29395,7 +30048,7 @@ class CorrectNoteApp:
             try:
                 self._mark_typed(row, unit['start'], unit['start'] + len(text))
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._replace_unit_text#1')
         self.status.config(text=f'「{unit["text"]}」→「{text}」に入れ替えました')
         if widget is self.editor:
             self._invalidate_units_cache()
@@ -29421,13 +30074,13 @@ class CorrectNoteApp:
         try:      # 候補の窓を開いた行が解き直し待ちなら、その行を先に解き直す（_redo_row_now・CN_REDO_CURSOR_ROW=0 で前の形）
             self._redo_row_now(int(row) - 1)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._open_editor_dropdown#1')
         # 開き方の既定は「F2 以外」。F2 から開くときは、このあと
         # _show_unit_candidates が True に上書きする。
         self._dropdown_via_f2 = False
         items = self._editor_dropdown_items(row, unit, units_in_row)
 
-        if len(items) <= 1:
+        if len(items) <= 1 and not getattr(self, '_dropdown_add_waiting', False):
             self.status.config(
                 text=f'「{unit["text"]}」の候補は見つかりませんでした')
             return
@@ -29441,7 +30094,14 @@ class CorrectNoteApp:
                 raise ValueError
         except Exception:
             x, y = event.x_root, event.y_root + 12
-        self._make_dropdown(items, x, y)
+        # 再変換の欄: 打ったキーの欄・字の幅（2026-11-27・reinput_keys）
+        self._dropdown_keys_for = ('editor', row, unit['start'], unit['end'])
+        self._dropdown_reconvert = True
+        try:
+            self._make_dropdown(items, x, y)
+        finally:
+            self._dropdown_reconvert = False
+            self._dropdown_keys_for = None
         self._keep_candidate_highlight(self.editor, row, unit)
 
     # 選び直しの履歴に残す件数の上限。
@@ -29571,7 +30231,7 @@ class CorrectNoteApp:
             self.choices.save()
             self._choices_moved()     # 関係する行だけやり直す（2026-11-01・全部は捨てない）
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._forget_choice#1')
 
     def _odd_run_candidates(self, row, unit):
         """
@@ -29655,7 +30315,7 @@ class CorrectNoteApp:
                 unit = dict(unit, start=_sa, end=_sb, text=_base,
                             base=_base, reading='')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._editor_choose_word#1')
         start = f"{row}.0+{unit['start']}c"
         end = f"{row}.0+{unit['end']}c"
         if self.unified_autofix_on() and self._choices_take_effect():
@@ -29780,7 +30440,7 @@ class CorrectNoteApp:
                 try:
                     state['units'][key] = build_line_units(projected, fn, self.choices, self._known_kana_word)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._project_editor_choice#1')
             painted[row - 1] = dict(projected, pending=True, _display_only=True)
             self._render_corrected()
         except Exception:
@@ -29850,7 +30510,7 @@ class CorrectNoteApp:
         try:
             self.root.tk.call('tk::CancelRepeat')
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._cancel_autoscan#1')
 
     def _stop_stray_autoscan(self, event=None):
         """The mouse moves with no button down: a drag's repeat still running has lost its release (the release went to
@@ -29902,6 +30562,15 @@ class CorrectNoteApp:
             self.result_view.tag_remove('sel', '1.0', 'end')
             self._pick_insert(picked)
             return 'break'
+
+        # 行の右の余白（字から離れた所）では候補（選択の再変換・語の候補）を開かない・選択はそのまま（2026-11-26 うにさん
+        # 「長押しで離れた左の語が選ばれ、そこから右クリックすると再変換が始まる」・margin_click）。
+        # CN_RIGHT_MARGIN_NO_REINPUT=0 で前の形
+        import margin_click
+        if margin_click.in_right_margin(self.result_view, event.x, event.y):
+            return 'break'
+        if self._on_link_text(self.result_view, event):
+            return 'break'          # パス・URL の上では再変換の候補を出さない
 
         # --- ドラッグ選択があるか ---
         try:
@@ -29956,7 +30625,7 @@ class CorrectNoteApp:
         try:      # 候補の窓を開いた行が解き直し待ちなら、その行を先に解き直す（_redo_row_now・CN_REDO_CURSOR_ROW=0 で前の形）
             self._redo_row_now(int(row) - 1)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._open_dropdown#1')
         # 開き方の既定は「F2 以外」（_open_editor_dropdown と同じ）
         self._dropdown_via_f2 = False
         # janome 辞書の読み索引。初回だけ構築に数秒かかる
@@ -30078,12 +30747,12 @@ class CorrectNoteApp:
                     items.extend(self._odd_menu_items(row, _src[0],
                                                       _src[1]))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._open_dropdown#2')
         items.extend(self._result_correction_menu_items(row, unit))
         items.extend(self._cached_dropdown_part('result-analysis', self.result_view, row, unit, near,
             lambda: self._analysis_items(row, unit, cands=cands)))
 
-        if len(items) <= 1:
+        if len(items) <= 1 and not getattr(self, '_dropdown_add_waiting', False):
             self.status.config(
                 text=f'「{unit["text"]}」の候補は見つかりませんでした')
             return
@@ -30100,11 +30769,33 @@ class CorrectNoteApp:
             x, y = event.x_root, event.y_root + 12
         # 候補が開いている間の Ctrl+C でコピーする対象
         self._dropdown_text = unit['text']
-        self._make_dropdown(items, x, y)
+        # 再変換の欄は字の幅に（2026-11-27）。補正欄の位置は本文の確定の記録と合わないので、打ったキーの欄は出さない
+        self._dropdown_reconvert = True
+        try:
+            self._make_dropdown(items, x, y)
+        finally:
+            self._dropdown_reconvert = False
         self._keep_candidate_highlight(self.result_view, row, unit)
 
     def _make_dropdown(self, items, x, y, parent=None, topmost=False):
         parent = parent or self.root
+        if getattr(self, '_dropdown_add_waiting', False):
+            # 本体にある物だけで組んだ一覧（子の合間に組み直して入れ替える・f5_async._local_list・CN_DROPDOWN_ASK_NO_SUPERSEDE）
+            import f5_async
+            items.append(('  ' + f5_async.WAITING, None))
+        # 再変換の欄: 品詞の判定と補正の根拠は一覧から外して、右の欄（打ったキーの下）へ（2026-11-27 09:26 JST うにさん
+        # 「品詞の判定と根拠も右の欄に移します。一番上が入力キー」・CN_REINPUT_POS_IN_PANEL）。items はその場で縮める
+        # （打ち間違いの確かめ _typo_later が同じ並びを指している）
+        _panel_extra = []
+        try:
+            import reinput_keys
+            if getattr(self, '_dropdown_reconvert', False) and reinput_keys.pos_in_panel_on():
+                _keep, _moved = reinput_keys.split_explanations(items, (ANALYSIS_HEAD_POS, ANALYSIS_HEAD_WHY))
+                if _moved:
+                    _panel_extra = [self._dropdown_label(t) for t, _cb in _moved]
+                    del items[_keep:]
+        except Exception:
+            _quiet('app.CorrectNoteApp._make_dropdown#pos_panel')
         dd = tk.Toplevel(parent)
         dd.withdraw()
         dd.wm_overrideredirect(True)
@@ -30116,7 +30807,7 @@ class CorrectNoteApp:
             try:
                 dd.attributes('-topmost', True)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._make_dropdown#1')
 
         # Listbox の width はおおむね半角1文字ぶんが単位なので、
         # 日本語（全角）は2として数えないと右端が見切れる。
@@ -30139,7 +30830,11 @@ class CorrectNoteApp:
         # （2026-10-26 うにさん「見切れてます」）
         width = max(20, min(80 if ui_lang.is_japanese() else 110,
                             max(_disp_width(self._dropdown_label(t)) for t, _ in items) + 3))
-        if getattr(self, '_dropdown_fit_width', False) and os.environ.get('CN_PREDICT_FIT_WIDTH') != '0':
+        import reinput_keys
+        _fit_reconvert = bool(getattr(self, '_dropdown_reconvert', False) and reinput_keys.fit_width_on())
+        if ((getattr(self, '_dropdown_fit_width', False) and os.environ.get('CN_PREDICT_FIT_WIDTH') != '0')
+                or _fit_reconvert):
+            # 再変換の欄（候補の一覧）も字の幅に合わせる（2026-11-27 うにさん「横幅を文字の幅に合わせる」・CN_REINPUT_FIT_WIDTH）
             # 予測の一覧は、いちばん長い候補の字の幅に合わせて詰める（2026-11-23 うにさん「予測候補は横幅に余白があるなら、
             # 横を短くする」: 「・」「※」のような短い候補でも、ほかの一覧と同じく半角20字ぶんの幅で出ていた）。
             # 字の幅は一覧の字体で測り（␣ などの印も実際の幅で）、Listbox の幅の単位（「0」の幅）に直す。上限は今までどおり。
@@ -30149,10 +30844,10 @@ class CorrectNoteApp:
                 import tkinter.font as _tkfont
                 _font = _tkfont.Font(root=self.root, font=('Yu Gothic UI', 10))
                 _unit = max(1, _font.measure('0'))
-                _px = max(_font.measure(self._dropdown_label(t)) for t, _ in items)
-                width = max(4, min(width, int(math.ceil(_px / float(_unit))) + 2))
+                width = min(width, reinput_keys.fit_chars([self._dropdown_label(t) for t, _ in items],
+                                                          _font.measure, _unit))
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._make_dropdown#2')
         # Measure the actual row height before fitting the complete list.
         rows = min(len(items), DROPDOWN_ROWS)
         lb = tk.Listbox(dd, bg=PANEL, fg=INK, relief='flat',
@@ -30165,7 +30860,7 @@ class CorrectNoteApp:
             import emoji_widgets as _emoji_widgets
             _emoji_widgets.listbox(lb)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._make_dropdown#3')
         import reinput
         reinput.install_on_list(self, lb)
         for label, cb in items:
@@ -30222,7 +30917,7 @@ class CorrectNoteApp:
                     widget.focus_set()
                     f3_search.handle_text(self, widget, word)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._make_dropdown.f3_in_list#1')
             return 'break'
         lb.bind('<F3>', self._ime_first(f3_in_list))
         self._dropdown_pick = pick_by_space
@@ -30324,7 +31019,7 @@ class CorrectNoteApp:
                 lambda e: self._close_dropdown(keep_target=True))
         # 候補が開いている間でも、ドラッグした範囲をコピーできるようにする。
         # 焦点は候補一覧に移っているので、ここにも割り当てておく。
-        copy_target = self._dropdown_text
+        copy_target = getattr(self, '_dropdown_text', '')    # 作りかけの窓（試験の作り物など）でも落ちない
 
         def _copy_here(_e=None):
             self._copy_text(copy_target)
@@ -30356,10 +31051,15 @@ class CorrectNoteApp:
         anchor_y = y
         rows, list_above = fit_dropdown(len(items), anchor_y, a_t, a_b, padding, row_height)
         lb.configure(height=rows)
+        scrollbar = None
         if rows < len(items):
-            scrollbar = tk.Scrollbar(dd, orient='vertical', command=lb.yview)
-            scrollbar.pack(side='right', fill='y')
-            lb.configure(yscrollcommand=scrollbar.set)
+            scrollbar = self._dropdown_scrollbar(dd, lb)
+        # 再変換の欄の右に、その語で打ったキーの欄をくっつける（2026-11-27 うにさん「2-8のA」・reinput_keys・
+        # CN_REINPUT_KEYS_PANEL）。行の高さを測った後に置く（欄の高さで一覧の行の数を見誤らない）
+        try:
+            reinput_keys.attach(self, dd, lb, (PANEL, MUTED, RULE), _panel_extra)
+        except Exception:
+            _quiet('app.CorrectNoteApp._make_dropdown#keys_panel')
         dd.update_idletasks()
         w, h = dd.winfo_reqwidth(), dd.winfo_reqheight()
         x = max(a_l, min(x, a_r - w))
@@ -30376,7 +31076,7 @@ class CorrectNoteApp:
                 if got is not None:
                     x, y = got
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._make_dropdown#4')
         dd.geometry(f'+{int(x)}+{int(y)}')
         dd.deiconify()
         # 焦点を取らない窓（auto_candidates の行の末尾・オンマウス・2026-11-21）: 本文の欄に焦点のまま。打った字は本文へ
@@ -30387,19 +31087,21 @@ class CorrectNoteApp:
             try:
                 lb.focus_set()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._make_dropdown#5')
         self._dropdown = dd
         # 打ち間違いの候補は、開いてから確かめて足す（_typo_rows_later）
         self._dropdown_parts = dict(dd=dd, lb=lb, items=items, top=a_t, bottom=a_b,
                                     padding=padding, row_height=row_height, width=_disp_width,
                                     anchor=anchor_y, above=list_above,
-                                    passive=passive, move=_move, pick=pick)
+                                    passive=passive, move=_move, pick=pick, fit=_fit_reconvert,
+                                    # 開いた時に作ったつまみ（_dropdown_fit が2本目を作らないように・2026-11-30 うにさん）
+                                    scrollbar=scrollbar)
         if passive:
             try:
                 import auto_candidates as _auto_candidates
                 _auto_candidates.popup_made(self, dd, self._dropdown_parts)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._make_dropdown#6')
         later, self._typo_later = getattr(self, '_typo_later', None), None
         if later is not None and later['items'] is items:
             self._start_typo_check(later)
@@ -30410,7 +31112,7 @@ class CorrectNoteApp:
             import auto_candidates as _auto_candidates
             _auto_candidates.close(self)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._close_passive_candidates#1')
 
     def _dropdown_word(self):
         """(欄, 語)。候補一覧を出している語（candidate_focus の印の範囲）。無ければ控えの語と本文の欄。"""
@@ -30456,7 +31158,7 @@ class CorrectNoteApp:
             try:
                 dd.destroy()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._close_dropdown#1')
             self._dropdown = None
 
     # 「打ち間違いの可能性」の候補は、その語に置き換えた行を解析して、その語が紫になるものは出さない
@@ -30475,13 +31177,19 @@ class CorrectNoteApp:
             line = widget.get(f'{row}.0', f'{row}.end') if plain else None
         except Exception:
             line, plain = None, []
-        items.append((f'― {label}{self.TYPO_CHECKING if plain else ""} ―', None))
+        import reinput_keys
+        in_item = bool(plain) and reinput_keys.checking_in_item_on()
+        # 「確かめています…」は見出しでなく項目の所に（2026-11-27 うにさん「横幅を抑えたい」・CN_REINPUT_CHECKING_IN_ITEM）
+        items.append((f'― {label}{self.TYPO_CHECKING if plain and not in_item else ""} ―', None))
         index = len(items) - 1
         for c in own:
             items.append((ui_lang.raw(f'  {c["surface"]}'), lambda c=c: choose(c)))
+        if in_item:
+            items.append((f'  {self.TYPO_CHECKING}', None))
         if plain:
             self._typo_later = dict(items=items, index=index, own=len(own), label=label, rows=plain,
-                                    line=line, start=unit['start'], end=unit['end'], choose=choose)
+                                    line=line, start=unit['start'], end=unit['end'], choose=choose,
+                                    checking=in_item)
 
     def _start_typo_check(self, later):
         import candidate_check
@@ -30504,6 +31212,8 @@ class CorrectNoteApp:
         def on_done():
             if getattr(self, '_dropdown_parts', None) is not parts:
                 return
+            if later.get('checking'):
+                self._dropdown_remove(state['next'])          # 「確かめています…」の項目（通った候補はその上に入る）
             if state['passed']:
                 self._dropdown_relabel(later['index'], f'― {later["label"]} ―')
             else:
@@ -30519,6 +31229,17 @@ class CorrectNoteApp:
         lb.insert(index, self._dropdown_label(label))
         if cb is None:
             lb.itemconfigure(index, foreground=MUTED)
+        if parts.get('fit'):
+            # 字の幅に合わせた欄に、後から長い候補が入ったら広げる（狭めはしない・2026-11-27）
+            try:
+                import reinput_keys
+                import tkinter.font as _tkfont
+                _font = _tkfont.Font(root=self.root, font=('Yu Gothic UI', 10))
+                need = reinput_keys.fit_chars([self._dropdown_label(label)], _font.measure, max(1, _font.measure('0')))
+                if need > int(lb.cget('width')):
+                    lb.configure(width=min(need, 80 if ui_lang.is_japanese() else 110))
+            except Exception:
+                _quiet('app.CorrectNoteApp._dropdown_insert#fit')
         self._dropdown_fit()
 
     def _dropdown_relabel(self, index, label):
@@ -30532,6 +31253,32 @@ class CorrectNoteApp:
             lb.itemconfigure(index, foreground=MUTED)
         for i in selected:
             lb.selection_set(i)
+
+    # 候補の一覧の縦のつまみ（2026-11-30 17:01Z うにさん「スクロールバーの表示がおかしい」: 地のままの太い溝と細い線が2本・
+    # 暗い配色に合っていなかった）。全タブ検索の一覧と同じ clam の部品で、溝は欄の地・つまみは線の色の細いつまみにする（Windows の
+    # 標準の Scrollbar は色を受け付けない）。CN_DROPDOWN_THEMED_BAR=0 で前の形。試験: tests_dropdown_scrollbar_panel_20261201
+    DROPDOWN_SCROLL_STYLE = 'Dropdown.Vertical.TScrollbar'
+
+    def _dropdown_scrollbar(self, dd, lb):
+        if os.environ.get('CN_DROPDOWN_THEMED_BAR') == '0':
+            bar = tk.Scrollbar(dd, orient='vertical', command=lb.yview)
+        else:
+            name = self.DROPDOWN_SCROLL_STYLE
+            try:
+                self._configure_all_tab_style()        # clam の部品（AllTabs.*）を作る・配色を今のものに
+                style = ttk.Style()
+                style.layout(name, [('AllTabs.Vertical.Scrollbar.trough', {'sticky': 'ns', 'children': [
+                    ('AllTabs.Vertical.Scrollbar.thumb', {'expand': '1', 'sticky': 'nswe'})]})])
+                # つまみは字の淡い色（地の暗い配色でも見える）・触っている間は字の色
+                style.configure(name, background=MUTED, troughcolor=PANEL, bordercolor=PANEL,
+                                lightcolor=MUTED, darkcolor=MUTED, arrowsize=8, gripcount=0)
+                style.map(name, background=[('active', INK)])
+                bar = ttk.Scrollbar(dd, orient='vertical', command=lb.yview, style=name)
+            except tk.TclError:
+                bar = tk.Scrollbar(dd, orient='vertical', command=lb.yview)
+        bar.pack(side='right', fill='y')
+        lb.configure(yscrollcommand=bar.set)
+        return bar
 
     def _dropdown_remove(self, index):
         parts = self._dropdown_parts
@@ -30553,10 +31300,7 @@ class CorrectNoteApp:
                                    min(80 if ui_lang.is_japanese() else 110,
                                        max(parts['width'](self._dropdown_label(t)) for t, _ in items) + 3)))
             if len(items) > limit and not parts.get('scrollbar'):
-                bar = tk.Scrollbar(dd, orient='vertical', command=lb.yview)
-                bar.pack(side='right', fill='y')
-                lb.configure(yscrollcommand=bar.set)
-                parts['scrollbar'] = bar
+                parts['scrollbar'] = self._dropdown_scrollbar(dd, lb)
             dd.update_idletasks()
             h = dd.winfo_reqheight()
             y = parts['anchor'] - h - DROPDOWN_LINE_GAP if parts['above'] else parts['anchor']
@@ -30651,7 +31395,7 @@ class CorrectNoteApp:
             self.choices.save()
             self._choices_moved()     # 関係する行だけやり直す（2026-11-01・全部は捨てない）
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._supersede_prior_choice#1')
         if not keep_history:
             try:
                 self._editor_changes.remove(prior)
@@ -30718,7 +31462,7 @@ class CorrectNoteApp:
             try:
                 self.result_view.tag_remove('sel', '1.0', 'end')
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._choose_word#1')
         self.status.config(
             text=f'「{unit["base"]}」→「{cand["surface"]}」を'
                  '前後の語と合わせて覚えました')
@@ -30757,7 +31501,7 @@ class CorrectNoteApp:
             self.result_view.tag_remove('sel', '1.0', 'end')
             self.result_view.tag_add('sel', start, end)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._reselect_after_choice#1')
 
     def _reset_choice(self, unit, row=None):
         """
@@ -30792,7 +31536,7 @@ class CorrectNoteApp:
                 import choice_undo
                 choice_undo.mark(self, row, unit['start'], base, base)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._reset_choice#1')
         self.status.config(
             text=f'「{base}」の選び直しを取り消しました')
 
@@ -30888,7 +31632,7 @@ class CorrectNoteApp:
             try:
                 self._analyze_quick()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._after_decision#1')
 
     def _reanalyze_all(self):
         """
@@ -30939,7 +31683,7 @@ class CorrectNoteApp:
         try:
             self._invalidate_units_cache()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp.kana_keep_changed#1')
         self._reanalyze_all()
         self._analyze_cause = 'ひらがなのまま通す語の一覧が変わった'
 
@@ -30976,7 +31720,7 @@ class CorrectNoteApp:
             import emoji_widgets as _emoji_widgets
             _emoji_widgets.listbox(listbox)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp.open_decisions_dialog#1')
 
         rows = []      # (種別, 引数...) を listbox の並びと対応させる
 
@@ -31560,11 +32304,11 @@ class CorrectNoteApp:
                           if len(already) == 1 else
                           '%d 件は既に開いています' % len(already)))
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._open_paths#1')
         try:
             self.editor.focus_set()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._open_paths#2')
         if errors:
             body = '\n'.join('%s\n  %s' % (os.path.basename(p), why)
                               for p, why in errors[:8])
@@ -31662,7 +32406,7 @@ class CorrectNoteApp:
                             _wt.HWND(h), ctypes.c_uint(m),
                             ctypes.c_uint(1), None)    # MSGFLT_ALLOW
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._setup_file_drop._allow_from_lower#1')
 
             imm = ctypes.windll.imm32
             imm.ImmGetContext.argtypes = [_wt.HWND]
@@ -31706,7 +32450,7 @@ class CorrectNoteApp:
                         try:
                             self._ime_commit_queue.append((hwnd, given))
                         except Exception:
-                            pass
+                            _quiet('app.CorrectNoteApp._setup_file_drop._on_message#1')
                     text = ime_result_once(given)
                     # Tk drops emoji outside the BMP, and the emoji panel's
                     # pick comes twice (also ❤️): those are typed in here.
@@ -31716,7 +32460,7 @@ class CorrectNoteApp:
                         try:
                             self._ime_text_queue.append(text)
                         except Exception:
-                            pass
+                            _quiet('app.CorrectNoteApp._setup_file_drop._on_message#2')
                         return 0
                 if msg != _MSG:
                     return comctl.DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -31734,18 +32478,18 @@ class CorrectNoteApp:
                         if shell32.DragQueryFileW(wparam, i, buf, need + 1):
                             got.append(buf.value)
                 except Exception:
-                    pass
+                    _quiet('app.CorrectNoteApp._setup_file_drop._on_message#3')
                 finally:
                     try:
                         shell32.DragFinish(wparam)
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp._setup_file_drop._on_message#4')
                 if got:
                     # **ここで Tk を触らない**（上の ★★）。積むだけ。
                     try:
                         self._drop_queue.append(got)
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp._setup_file_drop._on_message#5')
                 return 0
 
             self._drop_proc = SUBCLASSPROC(_on_message)
@@ -31763,7 +32507,10 @@ class CorrectNoteApp:
                 """
                 out = []
                 try:
-                    widget.update_idletasks()
+                    # 映っている窓は中身がもう在るので、待っている描き直しを全部先に回さない（2026-11-26・起動の止まり。
+                    # 窓が出た直後にここで 0.46 秒止まっていた・_window_hwnd_win32 と同じ）。CN_DROP_ATTACH_NO_IDLE=0 で前の形
+                    if os.environ.get('CN_DROP_ATTACH_NO_IDLE') == '0' or not widget.winfo_ismapped():
+                        widget.update_idletasks()
                     child = widget.winfo_id()
                     top = u32.GetParent(child) or child
                 except Exception:
@@ -31784,7 +32531,7 @@ class CorrectNoteApp:
                     try:
                         comctl.RemoveWindowSubclass(h, self._drop_proc, 1)
                     except Exception:
-                        pass
+                        _quiet('app.CorrectNoteApp._setup_file_drop._detach#1')
                     if h in self._drop_hwnds:
                         self._drop_hwnds.remove(h)
 
@@ -31800,7 +32547,7 @@ class CorrectNoteApp:
             try:
                 self._teardown_file_drop()
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._setup_file_drop#1')
             self._drop_proc = None
             self._drop_hwnds = []
             self._drop_attach = None
@@ -31840,7 +32587,7 @@ class CorrectNoteApp:
         try:
             fn(hwnds)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._detach_file_drop#1')
 
     # ドロップの受け皿を覗く間隔（2026-11-07 うにさん「ドロップは1秒に1回」。120ms から。落とした分は次で必ず拾う）
     DROP_POLL_MS = 1000
@@ -31898,7 +32645,7 @@ class CorrectNoteApp:
                 targets[name] = (hwnd, target)        # 物を手放さない（OLE が持っている間）
                 return True
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._register_text_drop#1')
         return False
 
     def _revoke_text_drop(self, name):
@@ -31909,7 +32656,7 @@ class CorrectNoteApp:
                 import drop_in
                 drop_in.revoke(got[0])
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._revoke_text_drop#1')
 
     def _drain_drop_queue(self):
         """受け皿に積まれたドロップを取り出して開く（項目48-TO）。
@@ -31933,13 +32680,13 @@ class CorrectNoteApp:
             while q:
                 self._on_files_dropped(q.pop(0))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._drain_drop_queue#1')
         try:
             q = getattr(self, '_ime_text_queue', None)
             while q:
                 self._insert_ime_text(q.pop(0))
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._drain_drop_queue#2')
         try:
             wait = self.DROP_POLL_MS
             if fast:
@@ -31956,7 +32703,7 @@ class CorrectNoteApp:
             try:
                 self.root.after_cancel(_id)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._teardown_file_drop#1')
             self._drop_after_id = None
         proc = getattr(self, '_drop_proc', None)
         comctl = getattr(self, '_drop_comctl', None)
@@ -31966,7 +32713,7 @@ class CorrectNoteApp:
             try:
                 comctl.RemoveWindowSubclass(h, proc, 1)
             except Exception:
-                pass
+                _quiet('app.CorrectNoteApp._teardown_file_drop#2')
         self._drop_hwnds = []
 
     def _on_files_dropped(self, paths):
@@ -31977,13 +32724,13 @@ class CorrectNoteApp:
         try:
             self._close_dropdown()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_files_dropped#1')
         try:
             self.root.deiconify()
             self.root.lift()
             self.root.focus_force()
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._on_files_dropped#2')
         self._open_paths(list(paths))
 
     def _remember_opened_paths(self, paths):
@@ -32148,7 +32895,7 @@ class CorrectNoteApp:
         try:
             messagebox.showinfo(APP_TITLE, message)
         except Exception:
-            pass
+            _quiet('app.CorrectNoteApp._offer_save_as#1')
         self.save_file_as()
 
     def save_file_as(self):
@@ -32225,7 +32972,7 @@ def _activate_running_instance():
                     found.append(hwnd)
                     return False
             except Exception:
-                pass
+                _quiet('app._activate_running_instance._cb#1')
             return True
 
         u32.EnumWindows(proc_type(_cb), 0)
@@ -32280,6 +33027,21 @@ def _claim_single_instance():
         return True
 
 
+def _configure_changed(widget, **options):
+    """options のうち、今の値と違う物だけを configure する（同じ値の configure でも Tk は部品の大きさを測り直す）。"""
+    changed = {}
+    for key, value in options.items():
+        try:
+            if str(widget.cget(key)) == str(value):
+                continue
+        except Exception:
+            pass
+        changed[key] = value
+    if changed:
+        widget.configure(**changed)
+    return bool(changed)
+
+
 def _set_app_user_model_id():
     """
     **タスクバーで python.exe とまとめられないようにする**（項目48-JR）。
@@ -32299,7 +33061,7 @@ def _set_app_user_model_id():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
             'CorrectNote.CorrectNote')
     except Exception:
-        pass        # 名乗れなくても起動は妨げない
+        _quiet('app._set_app_user_model_id#1')        # 名乗れなくても起動は妨げない
 
 
 def main():
@@ -32324,10 +33086,19 @@ def main():
         import kana_keep_list as _kana_keep_list
         _kana_keep_list.set_user_dir(savedata_dir())
     except Exception:
-        pass
+        _quiet('app.main#1')
+    try:    # 形の違う項目だけを捨てて読む（kana_keep_guard・CN_KANA_KEEP_GUARD・2026-11-25）。解析の子を起こす前に一度読む
+        import kana_keep_guard
+        kana_keep_guard.install()
+    except Exception:
+        _quiet('app.main#2')
     root = tk.Tk()
     CorrectNoteApp(root)
     root.mainloop()
+
+
+import input_intake                                   # キー入力と IME の受け口（第3章の3）
+input_intake.bind(globals())
 
 
 if __name__ == '__main__':

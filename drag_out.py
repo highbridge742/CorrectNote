@@ -40,6 +40,7 @@ HRESULT = ctypes.c_long
 
 
 def enabled(environ=None):
+    """選んだ範囲のドラッグを、アプリの窓の外の入力欄へ複製として落とせるか（Windows だけ・CN_DRAG_OUT=0 で前の形）。"""
     environ = os.environ if environ is None else environ
     return sys.platform == 'win32' and environ.get('CN_DRAG_OUT') != '0'
 

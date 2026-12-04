@@ -134,6 +134,12 @@ def unanswered_question_spans(text):
             if (os.environ.get('CN_QUESTION_DATTE') != '0'
                     and any(r.surface == 'だって' and r.pos == '助詞' for r in rest[:2])):
                 continue
+            # 疑問の語＋であれ・であろうと・だろうと（誰であれ・何であろうと）も「どれでも」の形（2026-11-29 補正担当・
+            # 例文の正しい文）。CN_QUESTION_DEARE=0 で前のまま
+            if os.environ.get('CN_QUESTION_DEARE') != '0':
+                head = ''.join(r.surface for r in rest[:4])
+                if head.startswith(('であれ', 'であろうと', 'だろうと', 'でございましても')):
+                    continue
             out.append((x.start, sent[-1].end))
             break
     return out

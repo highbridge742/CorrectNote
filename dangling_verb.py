@@ -44,11 +44,21 @@ def _quoted_alone(text, s, e):
 def _particle_then_adverb(text, s, e):
     """音便の形の頭の1字が助詞（も・は・が）で、残りと後ろの かな が辞書の副詞（少し｜も｜じっと を 少し｜もじっ｜と と
     切った所）になるなら、て・た の抜けた動詞ではない（2026-11-20 正しい文の見直し）。CN_DANGLING_PARTICLE_ADV=0 で前のまま"""
-    if os.environ.get('CN_DANGLING_PARTICLE_ADV') == '0' or e - s < 2 or text[s] not in 'もはがをにで' or s == 0:
+    if os.environ.get('CN_DANGLING_PARTICLE_ADV') == '0':
         return False
     try:
         from morphology import dictionary_inflections
     except Exception:
+        return False
+    # 音便の形とそのすぐ後ろの かな が、そのままで辞書の副詞（やっ｜と を やっと）なら、て・た の抜けた動詞ではない
+    # （2026-11-28 補正担当: やっと泣く の紫）。CN_DANGLING_SELF_ADV=0 で前のまま
+    if os.environ.get('CN_DANGLING_SELF_ADV') != '0' and all('ぁ' <= c <= 'ゖ' for c in text[s:e]):
+        for k in range(e + 1, min(len(text), e + 2) + 1):
+            piece = text[s:k]
+            if all('ぁ' <= c <= 'ゖ' for c in piece) and any(
+                    str(r[0]).startswith('副詞') for r in dictionary_inflections(piece) or ()):
+                return True
+    if e - s < 2 or text[s] not in 'もはがをにで' or s == 0:
         return False
     for k in range(e, min(len(text), e + 3) + 1):
         piece = text[s + 1:k]
@@ -74,6 +84,13 @@ def _lone_tsu(text, s, e):
         return False
     def kana(c):
         return 'ぁ' <= c <= 'ゖ' or 'ァ' <= c <= 'ヶ'
+    def kanji(c):
+        return '一' <= c <= '鿿' or c == '々'
+    # 漢字1字と漢字の間の っ（大っ嫌い・大っ好き）は語を強める促音で、動詞の音便ではない（2026-11-28 補正担当）。
+    # CN_DANGLING_KANJI_TSU=0 で前のまま
+    if kanji(text[s - 1]) and kanji(text[e]) and (s < 2 or not kanji(text[s - 2])) \
+            and os.environ.get('CN_DANGLING_KANJI_TSU') != '0':
+        return True
     return kana(text[s - 1]) and kana(text[e])
 
 

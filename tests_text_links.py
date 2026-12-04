@@ -30,12 +30,20 @@ class LinkDetectionTests(unittest.TestCase):
         self.assertEqual(find_links('https://example.test/C:/x')[0].kind,'url')
 
     def test_detection_never_opens_and_explicit_opener_dispatches_once(self):
-        with patch('os.startfile',create=True) as files,patch('webbrowser.open',return_value=True) as browser:
+        # 2026-12-04 15:48Z うにさん「ファイルパスをクリックした場合は、エクスプローラを開いて、そのファイルが選択された状態にします。
+        # 実行したり開いたりしません」: パスは os.startfile ではなくエクスプローラーへ（CN_LINK_SELECT_IN_EXPLORER・
+        # tests_link_select_in_explorer_20261204）。無い C:\a.txt は親の C:\ を開く。本物のエクスプローラーは開かない
+        import os
+        explorer='"%s"'%os.path.join(os.environ.get('SystemRoot') or os.environ.get('windir') or 'C:\\Windows','explorer.exe')
+        with patch('os.startfile',create=True) as files,patch('webbrowser.open',return_value=True) as browser, \
+                patch('subprocess.Popen') as popen,patch.dict(os.environ,{'CN_LINK_SELECT_IN_EXPLORER':''}), \
+                patch('os.path.exists',lambda p:False):
             links=find_links('https://example.test/ '+r'C:\a.txt')
-            files.assert_not_called();browser.assert_not_called()
+            files.assert_not_called();browser.assert_not_called();popen.assert_not_called()
             open_link(links[0]);browser.assert_called_once_with('https://example.test/')
+            files.assert_not_called();popen.assert_not_called()
+            open_link(links[1]);popen.assert_called_once_with(explorer+' C:\\',shell=False)
             files.assert_not_called()
-            open_link(links[1]);files.assert_called_once_with(r'C:\a.txt')
 
 
 if __name__=='__main__':unittest.main()

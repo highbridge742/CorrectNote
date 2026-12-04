@@ -280,7 +280,81 @@ def _span_oks(field, a, b, rd, base, need, other_odd, run, store, dict_index, co
                          or O._mark_replaced(field, fx))
             if fx not in seen or v[0] < seen[fx][0]:
                 seen[fx] = (v[0], ok)
-    return sorted((v[0], t) for t, v in seen.items() if v[1])
+    return _near_first(field, a, b, seen, texts, cost, placed, reps, base, need, run, other_odd, rd)
+
+
+def _far_from_trace(typed_rd, far_rd, field=None, a=0, b=0):
+    """遠い形の読み far_rd が、打った読み typed_rd の跡の小書き（bad_small）の字とその隣から離れた、辞書の語（2字以上の
+    自立語: ふる）の字も替えたか（跡の周りが語にならない崩れ ゆあぞんは の替えは数えない）。"""
+    import difflib
+    if not typed_rd or not far_rd:
+        return False
+    marks = [i for i in range(len(typed_rd)) if 'ぁ' <= typed_rd[i] <= 'ゖ' and bad_small(typed_rd, i)]
+    if not marks:
+        return False
+    if field is None or field[a:b] != typed_rd:
+        return False
+    try:
+        from morphology import tokenize
+        toks = list(tokenize(field))
+    except Exception:
+        return False
+
+    def in_word(p):
+        q = a + p
+        return any(t.start <= q < t.end and len(t.surface) >= 2 and t.pos in ('動詞', '名詞', '形容詞', '副詞')
+                   and getattr(t, 'has_reading', True) for t in toks)
+    for tag, i1, i2, _j1, _j2 in difflib.SequenceMatcher(None, typed_rd, far_rd, autojunk=False).get_opcodes():
+        if tag == 'equal':
+            continue
+        if any(not any(abs(p - m) <= 1 for m in marks) and in_word(p) for p in range(i1, max(i2, i1 + 1))):
+            return True
+    return False
+
+
+def _near_first(field, a, b, seen, texts, cost, placed, reps, base, need, run, other_odd, typed_rd=None):
+    """紫の残らない形が2キーの戻しからだけ来て、1キーの戻し（打った読みにいちばん近い形）の一番も紫が残らず、
+    2キーの形がそれより GAIN 以上は軽くないなら、どちらにも決めない（紫のまま。遠い戻しは、近い戻しよりはっきり
+    自然なときだけ: 近い戻しで直る所の隣の正しい字まで替えない）。切り替え CN_NARROW_NEAR_FIRST"""
+    import odd_respell as O
+    oks = sorted((v[0], t) for t, v in seen.items() if v[1])
+    if not oks or os.environ.get('CN_NARROW_NEAR_FIRST') == '0':
+        return oks
+    try:
+        kind = dict(reps)
+        rd_of = {}
+        for _c, t, r in placed:
+            rd_of.setdefault(t, r)
+        one = [t for t in texts if kind.get(rd_of.get(t)) == 'one']
+        if not one:
+            return oks
+        best = oks[0]
+        if kind.get(rd_of.get(best[1])) == 'one':
+            return oks
+        # 遠い形の読みの替えが、どれも跡の小書きの字かその隣なら、崩れた並びの中だけの直し（のょみう → りょこう）。
+        # 並ぶか見るのは、跡から離れた正しい字まで替えた遠い形（ふるとおもぅ → あるとおもう）だけ
+        if not _far_from_trace(typed_rd, rd_of.get(best[1]), field, a, b):
+            return oks
+        if True:
+            STATS['judged'] += 1
+            j = O._judge(field, a, b, [one[0]], run, other_odd, True)
+            got = {}
+            for fx, v in j.items():
+                if fx in j.further:
+                    continue
+                ok = v[1] and not _kana_noun_left(field, fx) \
+                    and not _unknown_kana_left(fx, a) \
+                    and not any(bad_small(fx, i) for i in range(len(fx)) if 'ぁ' <= fx[i] <= 'ゖ') \
+                    and not (O._leftover_piece(field, fx, a, b) or O._bad_join(field, fx) or O._deconverted(field, fx)
+                             or O._mark_replaced(field, fx))
+                got[fx] = (v[0], ok)
+        near = sorted((v[0], t) for t, v in got.items() if v[1])
+        if near and best[0] > near[0][0] - O.GAIN:
+            # 遠い形と近い形が並ぶ: どちらにも決めない（紫のまま。遠い形に書き換えず、近い形も別の誤りの恐れ）
+            return []
+    except Exception:
+        pass
+    return oks
 
 
 def _solve(field, runs, other_odd, run, store, dict_index, context_vec):

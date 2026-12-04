@@ -26,6 +26,9 @@ class CacheAfterVocabularyTests(unittest.TestCase):
         a._analysis_cache_dependencies = {key: previous}
         a._analysis_stale = ()
         a._analyze_text = ''
+        # 2026-11-25 09:00Z うにさんの指定で、閉じたタブ（開いているタブに無い本文）は控えに書かない（CN_CACHE_DROP_CLOSED）。
+        # この試験のタブは開いている
+        a.session = SimpleNamespace(tabs=[{'text': key}])
         a._bg_parked = {}
         a._bg = None
         compatible = lambda _app, r, prev, cur: not r['used_keys']['whole']

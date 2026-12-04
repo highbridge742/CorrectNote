@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 """Ctrl+G の「行へ移る・文字を探す」欄（goto_box.py・2026-10-15 うにさん）。"""
+import os
 import tkinter as tk
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 from unittest.mock import Mock
 
 import goto_box
@@ -66,11 +68,13 @@ class GotoBoxTests(unittest.TestCase):
         self.run_box('　３２　')
         self.assertEqual(self.moves, [(60, True), (1, True), (32, True)])
 
+    @mock.patch.dict(os.environ, {'CN_PALETTE_CLEAR': '0'})
     def test_text_is_found_below_the_cursor_and_the_cursor_goes_to_its_end(self):
         self.editor.mark_set('insert', '12.0')
         self.run_box('apple')          # 大文字小文字は区別しない
         self.assertEqual(self.line_col(), (20, '20 行目 Apple'))
-        # 2回目は前の入力が全部選ばれて出る。そのまま Enter で次の該当へ
+        # 2回目は前の入力が全部選ばれて出る。そのまま Enter で次の該当へ（前の1段の欄の形。11-29 06:20Z うにさんの指定で、
+        # コマンドの窓では実行したら空に戻す・tests_command_palette_20261129。ここは前の形を CN_PALETTE_CLEAR=0 で見る）
         self.box.open()
         self.assertEqual(self.box.var.get(), 'apple')
         self.assertTrue(self.box.entry.selection_present())

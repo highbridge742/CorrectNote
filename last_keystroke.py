@@ -73,6 +73,8 @@ import inspect
 
 # 読み直しの中でさらに読み直さない
 _ACTIVE = ContextVar('correctnote_last_keystroke', default=False)
+# 文法で確かな印の文節の試し（費用の下がりが小さくても入口に通す: pass_screen の見積もりで落とさない）
+SURE_TRIAL = ContextVar('correctnote_last_keystroke_sure', default=False)
 
 MAX_SPAN = 8          # 紫の幅の上限（うちあせわ＋は の7字で入れ替わりが試されず 6→8・2026-10-19）
 VOUCH_GAIN = 6000     # 行の費用がこれ以上下がる戻しは、文の組み立てが語の並びとして成り立つようになった形（ごさいます
@@ -165,6 +167,7 @@ def _intruded(line, i):
                for j in (i - 1, i + 1))
 
 
+_FULL_LATIN = {c: c - 0xfee0 for c in list(range(0xff21, 0xff3b)) + list(range(0xff41, 0xff5b))}   # Ａ〜Ｚ・ａ〜ｚ → 半角
 _ROMAJI_ONE_KEY = 'あいうえおんっ'  # ローマ字で1打の字（抜け・余りが1打で起きる）
 
 
@@ -174,7 +177,7 @@ def _method_label(options):
 
 _ROMAJI_ROWS = {
     'k': 'かきくけこ', 's': 'さしすせそ', 't': 'たちつてと', 'n': 'なにぬねの', 'h': 'はひふへほ', 'm': 'まみむめも',
-    'y': 'やいゆいえよ', 'r': 'らりるれろ', 'w': 'わいうえを', 'g': 'がぎぐげご', 'z': 'ざじずぜぞ', 'd': 'だぢづでど',
+    'y': 'やいゆいぇよ', 'r': 'らりるれろ', 'w': 'わうぃううぇを', 'g': 'がぎぐげご', 'z': 'ざじずぜぞ', 'd': 'だぢづでど',
     'b': 'ばびぶべぼ', 'p': 'ぱぴぷぺぽ', 'f': 'ふぁふぃふふぇふぉ', 'j': 'じゃじじゅじぇじょ', 'sh': 'しゃししゅしぇしょ',
     'ch': 'ちゃちちゅちぇちょ', 'ts': 'つぁつぃつつぇつぉ', 'ky': 'きゃきぃきゅきぇきょ', 'sy': 'しゃししゅしぇしょ',
     'ty': 'ちゃちちゅちぇちょ', 'ny': 'にゃにぃにゅにぇにょ', 'hy': 'ひゃひぃひゅひぇひょ', 'my': 'みゃみぃみゅみぇみょ',
@@ -216,13 +219,15 @@ def candidates(line, start, end, input_method='kana', free_del=()):
     lo = max(0, start - 1)
     hi = min(len(line), end + 1)
     out = {}
+    # 全角で残った英字（確認しまｓ）も、半角の英字と同じに見る（字の数は同じなので位置はそのまま・2026-11-26 案 #14）
+    probe = line.translate(_FULL_LATIN)
     for i in range(lo, hi):
-        if romaji and line[i].isascii() and line[i].isalpha() and (i == 0 or not line[i - 1].isascii()):
+        if romaji and probe[i].isascii() and probe[i].isalpha() and (i == 0 or not probe[i - 1].isascii()):
             # 母音の抜けで英字が残った形（確認**s**ます・確認**sh**ます）: 英字の並びに母音を足してかなに
             j = i
-            while j < len(line) and j - i < 3 and line[j].isascii() and line[j].isalpha():
+            while j < len(probe) and j - i < 3 and probe[j].isascii() and probe[j].isalpha():
                 j += 1
-            for kana in _romaji_letters_to_kana(line[i:j]):
+            for kana in _romaji_letters_to_kana(probe[i:j]):
                 text = line[:i] + kana + line[j:]
                 if _plausible(text, i, i + len(kana)):
                     out.setdefault(text, ('sub', i))
@@ -373,9 +378,18 @@ def _romaji_to_kana(r):
     out = []
     i = 0
     n = len(r)
+    # 2026-11-27: ローマ字の読み方の型（romaji_ime の設定）が nn の後の母音・y に n を1つ回す型なら、そのとおりに読む
+    # （romaji_table.NN_MODE・今はどの型も 'single' なので答えは変わらない）
+    try:
+        import romaji_table as _rt
+        _carry = getattr(_rt.profile_table(), 'nn', 'single') == 'carry'
+    except Exception:
+        _carry = False
     while i < n:
         c = r[i]
         if c == 'n' and (i + 1 == n or r[i + 1] not in _ROMAJI_VOWELS + 'y'):
+            if _carry and i + 2 < n and r[i + 1] == 'n' and r[i + 2] in _ROMAJI_VOWELS + 'y':
+                out.append('ん'); i += 1; continue
             out.append('ん'); i += 2 if i + 1 < n and r[i + 1] == 'n' else 1; continue
         if c not in _ROMAJI_VOWELS and c != 'n' and i + 1 < n and r[i + 1] == c:
             out.append('っ'); i += 1; continue
@@ -753,7 +767,23 @@ def _breaks_familiar_word(line, lo, hi, dict_index, start=None, end=None, loose=
                 faces = []
             if any(known_usage_tier(f) == 1 for f in faces[:3]):
                 return True
+            # 数の言い方（はち｜じ・さん｜ぷん: 数の読み2拍以上＋助数詞の読み）も崩さない（2026-11-30 補正担当・作った
+            # 正しい文 あさのはちじです → はとじ）。CN_LAST_KEY_COUNT=0 で前のまま
+            if _count_word(line[s:e]):
+                return True
     return False
+
+
+def _count_word(run):
+    import os
+    if os.environ.get('CN_LAST_KEY_COUNT') == '0':
+        return False
+    try:
+        from correction_entry import _count_readings
+        nums, counters = _count_readings()
+    except Exception:
+        return False
+    return any(run[:k] in nums and run[k:] in counters for k in range(2, len(run)))
 
 
 def _anchored(line, odd):
@@ -1088,6 +1118,14 @@ def repair(line, result, retry, input_method='kana', decisions=None,
         if not usable(odd) or _doubled_tail(line, odd):
             return None
     start, end = odd[0]
+    # 速さ（答えは変えない）: 紫の無い行の組み立ての戻し（vouch_only・迷いの並びでない・かな）で試せるのは、4字以上の
+    # 並びの置き換えと助詞の入れ替えだけ。ほかの候補（足し・抜き）は「別の答えが並ぶので決めない」の確かめにだけ効く。
+    # なので先に置き換え・入れ替えだけに点を付けて試し、採れる戻しが見つかったときだけ全部に点を付けて確かめる。
+    # CN_LK_LAZY_SCORE=0 で前のまま（全部の行に点を付ける）
+    lazy = (vouch_only and not doubt_run and not widened and not letter_entry and not clipped
+            and input_method == 'kana' and __import__('os').environ.get('CN_LK_LAZY_SCORE') != '0')
+    if lazy and end - start < 4:
+        return None
     import morphology
     import yomigram
     s0, s1 = _sentence_window(line, start, end)
@@ -1099,27 +1137,49 @@ def repair(line, result, retry, input_method='kana', decisions=None,
         return None
     yomi0 = yomigram.logp_parts(line[s0:s1])[0]
     tail = len(line) - s1
-    pool = []
-    for text, (op, i) in _drop_in_settled_runs(line, candidates(line, start, end, input_method)).items():
-        if not _inside_position(op, i, start, end):
-            continue
-        # 長い行は紫の所を含む文だけで比べる（ほかの文は同じなので差は文の中で決まる）。直しが文の外に掛かれば行ごと
-        if (s0, tail) != (0, 0) and text[:s0] == line[:s0] and (not tail or text[-tail:] == line[s1:]) \
-                and len(text) - tail > s0:
-            seg = text[s0:len(text) - tail]
-            cost = morphology.path_cost(seg)
-            if cost is None:
+    cand_items = list(_drop_in_settled_runs(line, candidates(line, start, end, input_method)).items())
+
+    def _lazy_keep(text, op, i):
+        return op in ('sub', 'swap')
+
+    def _score(keep):
+        pool = []
+        for text, (op, i) in cand_items:
+            if not _inside_position(op, i, start, end):
                 continue
-            gain = base - cost
-            yomi = yomigram.logp_parts(seg)[0] - yomi0
-        else:
-            cost = morphology.path_cost(text)
-            if cost is None:
+            if keep is not None and not keep(text, op, i):
                 continue
-            gain = (morphology.path_cost(line) if (s0, tail) != (0, 0) else base) - cost
-            yomi = yomigram.logp_parts(text)[0] - (yomigram.logp_parts(line)[0] if (s0, tail) != (0, 0) else yomi0)
-        pool.append((gain + YOMI_WEIGHT * yomi, gain, yomi, text, op, i))
-    pool.sort(key=lambda row: (-row[0], row[3]))
+            # 長い行は紫の所を含む文だけで比べる（ほかの文は同じなので差は文の中で決まる）。直しが文の外に掛かれば行ごと
+            if (s0, tail) != (0, 0) and text[:s0] == line[:s0] and (not tail or text[-tail:] == line[s1:]) \
+                    and len(text) - tail > s0:
+                seg = text[s0:len(text) - tail]
+                cost = morphology.path_cost(seg)
+                if cost is None:
+                    continue
+                gain = base - cost
+                yomi = yomigram.logp_parts(seg)[0] - yomi0
+            else:
+                cost = morphology.path_cost(text)
+                if cost is None:
+                    continue
+                gain = (morphology.path_cost(line) if (s0, tail) != (0, 0) else base) - cost
+                yomi = yomigram.logp_parts(text)[0] - (yomigram.logp_parts(line)[0] if (s0, tail) != (0, 0) else yomi0)
+            pool.append((gain + YOMI_WEIGHT * yomi, gain, yomi, text, op, i))
+        pool.sort(key=lambda row: (-row[0], row[3]))
+        return pool
+
+    def _undecided(pool):
+        if pool and pool[0][4] == 'sub':
+            _top_gain = pool[0][1]
+            if any(row[4] == 'ins' and row[1] >= _top_gain + INS_DISAGREE and row[0] >= NEED_SUB - MARGIN
+                   and _verb_insert(row[3], row[5]) for row in pool[1:]):
+                return True
+            if any(row[4] == 'sub' and row[5] != pool[0][5] and row[1] >= _top_gain + INS_DISAGREE
+                   and row[0] >= NEED_SUB for row in pool[1:]):
+                return True
+        return False
+
+    pool = _score(_lazy_keep if lazy else None)
     letter_free = input_method == 'romaji' and not any(ch.isascii() and ch.isalpha() for ch in line)
     if letter_free:
         # かな1字の抜き（費用の線を超えるもの）を英字単位の抜きより先に
@@ -1128,16 +1188,10 @@ def repair(line, result, retry, input_method='kana', decisions=None,
     # 読みの並び（yomi）で勝った置き換えより、文の組み立て（gain）がはっきり良い脱字の戻し（1字足す）があれば、
     # どちらとも決めない（書いてくだい: くだす は読みの並びで勝つが、組み立てでは ください のほうが良い。
     # 迷うなら直さない・2026-10-24・うにさんの誤判定）
-    if pool and pool[0][4] == 'sub':
-        _top_gain = pool[0][1]
-        if any(row[4] == 'ins' and row[1] >= _top_gain + INS_DISAGREE and row[0] >= NEED_SUB - MARGIN
-               and _verb_insert(row[3], row[5]) for row in pool[1:]):
-            return None
-        # 別の所の1字の置き換えも同じ: 読みの並びで勝った置き換えより、組み立てがはっきり良い置き換えが線を越えて
-        # 在れば決めない（降るらして: に（読みの並び）と らしい（組み立て）が並ぶ・手分けB 2026-11-01）
-        if any(row[4] == 'sub' and row[5] != pool[0][5] and row[1] >= _top_gain + INS_DISAGREE
-               and row[0] >= NEED_SUB for row in pool[1:]):
-            return None
+    # 別の所の1字の置き換えも同じ: 読みの並びで勝った置き換えより、組み立てがはっきり良い置き換えが線を越えて
+    # 在れば決めない（降るらして: に（読みの並び）と らしい（組み立て）が並ぶ・手分けB 2026-11-01）（_undecided）
+    if not lazy and _undecided(pool):
+        return None
     found = []
     trials = 0
     for score, gain, yomi, text, op, i in pool:
@@ -1203,6 +1257,10 @@ def repair(line, result, retry, input_method='kana', decisions=None,
                 kana_del_clean = True
             if len(found) >= 2:
                 break
+    if lazy and found and _undecided(_score(None)):
+        # 試せる戻しが見つかったときだけ、全部の候補の点で「決めない」の確かめを前と同じにする
+        # （見つからなければ答えは確かめに依らず None）
+        return None
     if not found:
         if vouch and not whole and not vouch_only and not letter_entry:
             unsure = [tuple(x[:2]) for x in (result.get('unsure_spans') or ())]
@@ -1569,20 +1627,48 @@ def _conjugation_mismatch(toks):
         sub = t.pos_sub.split(':')[0]
         if ((t.pos == '形容詞' and t.infl_form in ('基本形', '体言接続')
                 and u.pos == '助詞' and u.surface == 'て')
+                # 形容詞の文語の基本形に直に付いた て（保存な**し**て。なし・良し に て は付かない: なくて・良くて）。
+                # CN_CONJ_BUNGO_TE=0 で前のまま
+                # 今も使う なし・よし だけ（ほかの文語の形 奇し などは解析の切り方の揺れで出るので印にしない）
+                or (t.pos == '形容詞' and t.infl_form == '文語基本形' and u.pos == '助詞' and u.surface == 'て'
+                    and t.surface in ('なし', '無し', '良し', 'よし', '善し')
+                    and __import__('os').environ.get('CN_CONJ_BUNGO_TE') != '0')
+                # 形容詞のウ音便（多**う**・寒**う**）の後ろが ござる・存じる でない（多う**なる**。ウ音便は ございます・存じます
+                # の前だけ: 正しくは 多くなる）。CN_CONJ_GOZAI=0 で前のまま
+                or (t.pos == '形容詞' and t.infl_form == '連用ゴザイ接続' and u.start == t.end
+                    and u.base_form not in ('ござる', '御座る', '存じる', '存ずる')
+                    and __import__('os').environ.get('CN_CONJ_GOZAI') != '0')
                 # 形容詞の基本形に直に付いた動詞（多**い**なる・寒**い**なった。正しくは連用形: 多くなる）
                 or (t.pos == '形容詞' and t.infl_form == '基本形' and u.pos == '動詞' and u.start == t.end
-                    and not _adj_also_noun(t.surface))
+                    and not _adj_also_noun(t.surface)
+                    # くだけた話し言葉で程度の形容詞 すごい は言い切りの形のまま副詞に使う（すっごい聞きたい）。なる の前
+                    # （すごいなった: すごくなった の打ち違い）は今のまま印。CN_CONJ_SUGOI_ADV=0 で前のまま
+                    and not (t.base_form in ('すごい', '凄い', 'すっごい', 'すんごい') and u.base_form not in ('なる', '成る')
+                             and __import__('os').environ.get('CN_CONJ_SUGOI_ADV') != '0'))
                 # 形容詞の語幹に直に付いた名詞（温か**飲み物**。語幹に付く名詞は接尾の さ・み・げ・そう だけ）
                 or (t.pos == '形容詞' and t.infl_form == 'ガル接続' and len(t.surface) >= 2 and u.pos == '名詞'
-                    and not (u.pos_sub or '').startswith(('接尾', '非自立')) and u.start == t.end)
+                    and not (u.pos_sub or '').startswith(('接尾', '非自立')) and u.start == t.end
+                    # 送り仮名を省いた名詞の表記（目覚し＝目覚まし）を形容詞の語幹と読んだ所は、名詞＋名詞（目覚し時計）
+                    # （2026-11-28 補正担当・例文の正しい文）。CN_CONJ_OKURI_NOUN=0 で前のまま
+                    and not _okuri_noun_face(t))
                 # 形容詞の語幹に直に付いた自立の動詞（懐かし**なっ**た。語幹に付く動詞は がる・すぎる など非自立だけ）
                 or (t.pos == '形容詞' and t.infl_form == 'ガル接続' and len(t.surface) >= 2 and u.pos == '動詞'
                     and not (u.pos_sub or '').startswith('非自立') and u.base_form != 'がる' and u.start == t.end)
                 or (t.pos == '形容詞' and t.infl_form == 'ガル接続'
                     and u.pos in ('助詞', '助動詞'))
+                # 過去の た（言い切り）に直に付いた、漢字1字だけの自立の動詞（なった**煮**で。た の後ろに動詞は続かない:
+                # 正しくは なったので）。打った1字の読みを IME が漢字1字の動詞にした跡。2026-11-27 補正担当、bench one_slip-153。
+                # CN_CONJ_TA_VERB=0 で前のまま
+                or (t.pos == '助動詞' and t.base_form == 'た' and t.infl_form == '基本形' and u.pos == '動詞'
+                    and (u.pos_sub or '').startswith('自立') and u.start == t.end and len(u.surface) == 1
+                    and '一' <= u.surface <= '鿿' and __import__('os').environ.get('CN_CONJ_TA_VERB') != '0')
                 or (t.pos == '動詞' and t.infl_form == '基本形' and u.pos == '助動詞'
                     and u.base_form in ('た', 'たい', 'たがる', 'ます', 'ない', 'ぬ', 'ん',
-                                        'れる', 'られる', 'せる', 'させる'))
+                                        'れる', 'られる', 'せる', 'させる')
+                    # 言い切りの形＋ん＋だ・で・じゃ・や（するんだって）の ん は の の縮まった形で、打ち消しの ん ではない
+                    # （解析が だって の前だけ 助動詞 と言う: 2026-11-28 補正担当・例文の正しい文）。CN_CONJ_N_NO=0 で前のまま
+                    and not (u.surface == 'ん' and i + 2 < len(toks) and toks[i + 2].surface[:1] in 'だでじや'
+                             and __import__('os').environ.get('CN_CONJ_N_NO') != '0'))
                 or (t.pos == '動詞' and t.infl_form == '基本形' and u.pos == '助詞'
                     and u.surface in ('ながら', 'つつ', 'たり', 'て'))
                 or (t.pos == '名詞' and sub == '形容動詞語幹'
@@ -1648,6 +1734,30 @@ def _honor_o_kudasai(toks, i):
             and w[1].base_form == 'ます')
 
 
+def _okuri_noun_face(t):
+    """字句 t の表記が同梱の読みの表でその読みの表記の1つで、同じ漢字の並びの別の表記に、解析が1語の名詞と言う物
+    （目覚し → 目覚まし）が在れば True"""
+    import os
+    if os.environ.get('CN_CONJ_OKURI_NOUN') == '0' or not getattr(t, 'reading', ''):
+        return False
+    try:
+        import morphology
+        from ime_readings import reading_to_hiragana
+        faces = [f for f, _c in _seed_surfaces(reading_to_hiragana(t.reading))]
+        if t.surface not in faces:
+            return False
+        ks = _kanji_seq(t.surface)
+        for f in faces:
+            if f == t.surface or _kanji_seq(f) != ks:
+                continue
+            k = list(morphology.tokenize(f))
+            if len(k) == 1 and k[0].pos == '名詞' and (k[0].pos_sub or '') != '形容動詞語幹':
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def _adj_renyou_noun(toks, i):
     """形容詞の基本形に直に付いた動詞の連用形（正しい｜こたえ を）が、すぐ後ろに格助詞・係助詞を持つなら、連用形が
     名詞として使われた並び（正しい答えを）。活用の合わない印にしない（2026-11-20 補正担当の例文の正しい文）。
@@ -1659,7 +1769,13 @@ def _adj_renyou_noun(toks, i):
     return (t.pos == '形容詞' and t.infl_form == '基本形' and u.pos == '動詞' and u.infl_form == '連用形'
             and str(u.pos_sub or '').startswith('自立') and u.end == z.start
             and z.pos == '助詞' and str(z.pos_sub or '').startswith(('格助詞', '係助詞'))
-            and z.surface in ('を', 'が', 'は', 'も', 'に', 'の', 'で', 'と', 'へ'))
+            and z.surface in ('を', 'が', 'は', 'も', 'に', 'の', 'で', 'と', 'へ')
+            # 連用形＋接尾の名詞（食べ｜方・書き｜手）も名詞になった並び（汚い食べ方: 2026-11-28 補正担当・例文の正しい文）。
+            # CN_LK_ADJ_RENYOU_SUFFIX=0 で前のまま
+            or (t.pos == '形容詞' and t.infl_form == '基本形' and u.pos == '動詞' and u.infl_form == '連用形'
+                and str(u.pos_sub or '').startswith('自立') and u.end == z.start
+                and z.pos == '名詞' and str(z.pos_sub or '').startswith('接尾')
+                and os.environ.get('CN_LK_ADJ_RENYOU_SUFFIX') != '0'))
 
 
 def _stem_suru_verb(t, u):
@@ -1776,6 +1892,69 @@ def _grammar_mark_removed(before, bs, be, after, as_, ae):
     return bool(inside) and all(t.has_reading for t in inside)
 
 
+def _face_reads_by_chars(face, typed):
+    """face の漢字を1字ずつ字の表の読み（音・訓、kanji_onkun）に、かなはそのまま置いて typed になるか。
+    漢字の並びは語の読み（kana_keep._reading）でもよい。"""
+    if not typed or not any(_kanji(c) for c in face) or len(face) > 12:
+        return False
+    try:
+        import kanji_onkun
+    except Exception:
+        return False
+    def hira(t):
+        return ''.join(chr(ord(c) - 0x60) if 'ァ' <= c <= 'ヶ' else c for c in t)
+    isk = lambda c: _kanji(c) or c == '々'
+    memo = {}
+    def known(i, k):
+        # 1字ずつ読む漢字の並びは、並び（と後ろの送りがな2字まで）が辞書に1語として在る時だけ（長押し）。
+        # 語でない並び（谷来・日歌詞口）を1字ずつ読むと、読みが同じ誤変換まで読めてしまう
+        try:
+            import kana_piece_word
+        except Exception:
+            return False
+        return any(kana_piece_word._is_word(face[i:k + n]) for n in range(0, 3)
+                   if k + n <= len(face) and all(not isk(c) for c in face[k:k + n]))
+    def run(i, k, j, kun_only):
+        # 2字以上の漢字の並びを1字ずつ読むのは、どの字も訓読み（和語の複合語: 長＋押し）の時だけ。音読みの字を交ぜて
+        # 切り直す（内容名＝ない＋よう＋な）と、IME が切り違えた誤変換（霧が内容名も）まで読めてしまう
+        if i == k:
+            return go(k, j)
+        for r in kanji_onkun.readings_of(face[i]) or ():
+            if kun_only and kanji_onkun.kind_of(face[i], r) == 'on':
+                continue
+            r = hira(r)
+            if r and typed.startswith(r, j) and run(i + 1, k, j + len(r), kun_only):
+                return True
+        return False
+    def go(i, j):
+        if (i, j) in memo:
+            return memo[(i, j)]
+        if i == len(face):
+            ok = j == len(typed)
+        elif isk(face[i]):
+            ok = False
+            k = i
+            while k < len(face) and isk(face[k]):
+                k += 1
+            if k - i < 2:
+                ok = run(i, k, j, False)
+            elif known(i, k):
+                try:
+                    import kana_keep
+                    r = hira(kana_keep._reading(face[i:k]) or '')
+                except Exception:
+                    r = ''
+                ok = (bool(r) and typed.startswith(r, j) and go(k, j + len(r))) or run(i, k, j, True)
+        else:
+            ok = j < len(typed) and hira(face[i]) == typed[j] and go(i + 1, j + 1)
+        memo[(i, j)] = ok
+        return ok
+    try:
+        return go(0, 0)
+    except Exception:
+        return False
+
+
 def _face_fits_on_reading(face, typed):
     """face の読みが typed になり得るか: かなはそのまま、漢字の並びは辞書の読み（語に切った読みをつないだもの）か、
     1字ずつの音読み（後ろの字の頭の は行→ぱ行・ば行、か行→が行、前の字の終わりの つ・く・ち・き・う→っ）。"""
@@ -1856,6 +2035,15 @@ def _reading_sure_clauses(line, clauses):
             # 顔の漢字を1字ずつの音読み（促音・半濁音の変わり方も）で読むと打った読みになる文節（十分＝じゅっぷん）は、
             # IME が正しく変換した。辞書の読み（じゅうぶん）と違うだけで印にしない（2026-11-06 巻き込みのスレッド:
             # 弱火で十分ほど煮込みます に紫）。CN_SURE_ON_READING=0 で前のまま
+            continue
+        if (__import__('os').environ.get('CN_SURE_CHAR_READING') != '0'
+                and not (s > 0 and _kanji(line[s - 1]) and _kanji(line[s]))
+                and not (e < len(line) and _kanji(line[e - 1]) and _kanji(line[e]))
+                and _face_reads_by_chars(line[s:e], typed)):
+            # 顔の漢字を1字ずつの字の読み（音・訓）で読み、かなはそのまま置くと打った読みになる文節（長押しの＝なが＋お＋し＋の）は、
+            # IME が打った読みのとおりに変換した。辞書が2字を別の語（長押＝なげし）に読むだけで、打った読みのかなを
+            # 解析が切り違えた印は打ち違いではない（2026-12-03 うにの誤判定タブ）。CN_SURE_CHAR_READING=0 で前のまま
+            # （文節の端が漢字の並びの途中で切れる時（詞｜口で）は見ない: 切れた並びの1字は語の読みにならない）
             continue
         try:
             ktoks = list(morphology.tokenize(line[:s] + typed + line[e:]))
@@ -3720,6 +3908,47 @@ def _clause_fragments(toks, s, e, store=None):
 
 
 
+# 入口が自ら漢字にしたが迷いを残した形の採り方を、読みの表から置いた形（placed）にも使う（2026-11-26 補正担当:
+# tests_last_keystroke の いて県 → 意見 の紫付き）。CN_PLACED_UNSURE_FACE=0 で前のまま
+_PLACED_UNSURE_FACE = __import__('os').environ.get('CN_PLACED_UNSURE_FACE') != '0'
+
+
+def _no_then_te_verb(line, start):
+    """文節の前が 格助詞の の で、文節が動詞＋て・で で始まるか（彼の｜いて県）。主語の の は名詞を修飾する
+    動詞（猫の｜いる家）にしか付かないので、て形が続く形は文節が読めても文として読めない（2026-11-26 補正担当:
+    tests_last_keystroke の いて県 → 意見）。CN_NO_TE_VERB=0 で前のまま。"""
+    if __import__('os').environ.get('CN_NO_TE_VERB') == '0' or start <= 0:
+        return False
+    try:
+        from morphology import tokenize
+        toks = list(tokenize(line))
+    except Exception:
+        return False
+    for k in range(1, len(toks) - 1):
+        p, v, t = toks[k - 1], toks[k], toks[k + 1]
+        if v.start != start or p.end != start:
+            continue
+        return (p.surface == 'の' and p.pos == '助詞' and str(p.pos_sub or '').startswith('格助詞')
+                and v.pos == '動詞' and t.surface in ('て', 'で') and t.pos == '助詞')
+    return False
+
+
+def _rest_is_heavier(corrected, cost, end):
+    """直した行の1字あたりの費用が線を超えても、直した所より後ろ（行の残り）だけの1字あたりの費用の方が重いなら、
+    重さは行の残りのせいで、直した語のせいではない（2026-11-26 補正担当: tests_last_keystroke の うき前 → 駅前 が、
+    後ろの 料理本 の重さで止まっていた。料理本 の無い行は線を下回る）。CN_PLACED_REST_WEIGHT=0 で前のまま。"""
+    if __import__('os').environ.get('CN_PLACED_REST_WEIGHT') == '0':
+        return False
+    rest = corrected[end:]
+    if len(rest) < 4 or not cost:
+        return False
+    import morphology
+    c = morphology.path_cost(rest)
+    if c is None:
+        return False
+    return _cost_per_char(rest, c) >= _cost_per_char(corrected, cost)
+
+
 def _clause_reads(text):
     """文節の表記がそのまま辞書の語の並びとして読めるか（記号・読めない字句が無い）。"""
     try:
@@ -3729,10 +3958,40 @@ def _clause_reads(text):
         return False
     if not toks or not all(t.has_reading and t.pos != '記号' for t in toks):
         return False
+    # 活用の形が合わない続き（聞く**ながら**・新しい**て**: 正しい文には出ない形）は、語は読めても文節として読めない
+    # （2026-11-26 補正担当: tests_last_keystroke の 聞きながら が読める文節の高い敷居で落ちていた）。
+    # CN_CLAUSE_READS_CONJ=0 で前のまま
+    if __import__('os').environ.get('CN_CLAUSE_READS_CONJ') != '0' and _conjugation_mismatch(toks):
+        return False
+    # 形容詞の文語の基本形（濃**し**・寒**し**）は今の文には出ない。今も使う なし・よし（問題なし・良しとする）だけは読める
+    # （2026-11-26 補正担当。CN_CLAUSE_READS_BUNGO=0 で前のまま）
+    if __import__('os').environ.get('CN_CLAUSE_READS_BUNGO') != '0' and any(
+            t.pos == '形容詞' and t.infl_form == '文語基本形' and t.surface not in ('なし', '無し', '良し', 'よし', '善し')
+            for t in toks):
+        return False
     # 名詞のすぐ後に助詞なしで動詞が続く（取柄｜かかる）のは、語は読めても文節として読めない。
     # する・できる（勉強する）は名詞に付くので除く（2026-10-24・うにさん「直前まで補正できていた」）
     for a, b in zip(toks, toks[1:]):
         if a.pos == '名詞' and b.pos == '動詞' and b.base_form not in ('する', 'できる', 'なる'):
+            return False
+        # 漢字だけの名詞のすぐ後に、ひらがなだけの短い名詞が続く（外科｜かん・縦｜せつ）: IME が前だけ漢字にして後ろを
+        # かなのまま残した跡で、1つの文節として読めない（2026-11-26 補正担当。CN_CLAUSE_READS_KANA_NOUN=0 で前のまま）
+        if (a.pos == '名詞' and b.pos == '名詞' and _kanji_seq(a.surface) == a.surface
+                and str(b.pos_sub or '').split(':')[0] in ('一般', '固有名詞') and len(b.surface) <= 2
+                and all('ぁ' <= ch <= 'ゖ' for ch in b.surface)
+                and __import__('os').environ.get('CN_CLAUSE_READS_KANA_NOUN') != '0'):
+            return False
+        # サ変の名詞・形容動詞の語幹に直に付いた連体詞（研修｜あの・健康｜あの）も、余った字の疑いの印と同じく
+        # 文節として読めない（2026-11-26 補正担当。CN_CLAUSE_READS_SAHEN_ADNOMINAL=0 で前のまま）
+        if (a.pos == '名詞' and str(a.pos_sub or '').split(':')[0] in ('サ変接続', '形容動詞語幹') and b.pos in ('連体詞', 'フィラー')
+                and __import__('os').environ.get('CN_CLAUSE_READS_SAHEN_ADNOMINAL') != '0'):
+            return False
+        # 動詞の連用形のすぐ後に助詞なしで普通の名詞が続く（確認し｜あす）のも、語は読めても1つの文節として読めない
+        # （連用形に付く名詞は 方・物 など接尾・非自立だけ。2026-11-26 補正担当: ローマ字の masu の m の抜け）。
+        # CN_CLAUSE_READS_RENYO_NOUN=0 で前のまま
+        if (a.pos == '動詞' and a.infl_form == '連用形' and b.pos == '名詞'
+                and str(b.pos_sub or '').split(':')[0] in ('一般', '副詞可能')
+                and __import__('os').environ.get('CN_CLAUSE_READS_RENYO_NOUN') != '0'):
             return False
     return True
 
@@ -4309,7 +4568,13 @@ def repair_ime_clause(line, result, retry, input_method='kana', decisions=None,
                     continue
                 if kind != 'vocab':
                     trials += 1   # 組み立ての形（1文節に高々1つ）は枠を使わない
-                got = retry(trial_text)
+                # 世の中の表の組み立てに替えた形（vocab: 新しいパン屋に）も、1文節に高々1つなので見積もりで落とさない
+                sure_token = SURE_TRIAL.set((bool(sure_clause) or kind == 'vocab')
+                                            and __import__('os').environ.get('CN_SURE_TRIAL_UNSCREENED') != '0')
+                try:
+                    got = retry(trial_text)
+                finally:
+                    SURE_TRIAL.reset(sure_token)
                 if not got:
                     continue
                 corrected = got.get('corrected', trial_text)
@@ -4382,7 +4647,7 @@ def repair_ime_clause(line, result, retry, input_method='kana', decisions=None,
                     # 入口が自ら漢字にしたが迷いを残した形（げかかんの→げんかんの→玄関の）: 疑いの印のある文節で、
                     # 戻した読みが打った読みより十分に通りのよい並びで、置いた形が稀な漢語でなければ、迷いの印（紫）
                     # を付けて採る（迷うなら紫: うに 10-18）。印の無い文節・通りの悪い読み・珍しい語では採らない
-                    if not (kind == 'kana' and clause_marked and yomi >= CLAUSE_KANA_YOMI
+                    if not ((kind == 'kana' or (kind == 'placed' and _PLACED_UNSURE_FACE)) and clause_marked and yomi >= CLAUSE_KANA_YOMI
                             and _kanji_seq(face) and _new_kanji(face, line[s:e])
                             and _leading_kana_kept(face, line[s:e]) and not _rare_kango(face)):
                         continue
@@ -4445,6 +4710,8 @@ def repair_ime_clause(line, result, retry, input_method='kana', decisions=None,
                 ok = (not kana_odd and gate_real >= CLAUSE_GAIN
                       and (_cost_per_char(corrected, cost) < CLAUSE_COST
                            or converted or grammar_fix or kept_kanji
+                           or (kind == 'placed' and not kana_face and _familiar_kango(face)
+                               and _rest_is_heavier(corrected, cost, new_e))
                            or (kana_face and _known_kana_word(face, line[s:e], typed, dict_index, head=_h)))
                       and (not kana_face or grammar_fix
                            or _known_kana_word(face, line[s:e], typed, dict_index, tail=4, inflected=True, head=_h)))
@@ -4580,12 +4847,33 @@ def repair_ime_clause(line, result, retry, input_method='kana', decisions=None,
         if len({_row_reading(row, line) for row in _close}) > 2 and all(
                 _clause_reads(line[row[1]:row[2]]) for row in _close):
             return None
+    # 文法で確かな印の文節（甘く｜さ: 印は文節の外の次の語との続き）は、読める文節の高い敷居・脱字の戻しの止めを掛けない
+    # （2026-11-26 補正担当。CN_READABLE_SURE_EXEMPT=0 で前のまま）
+    _sure_exempt = __import__('os').environ.get('CN_READABLE_SURE_EXEMPT') != '0'
     # 元の文節がそのまま語として読めるなら、脱字の戻し（1字足す: 見して→乱して）では替えない（脱字は低い優先度・
     # うに 10-19。読める文節に字を足すと、別の語を作るだけになりやすい。2026-10-24・うにさんの誤判定）
-    found = [row for row in found if not (row[4].get('drop_fix') and _clause_reads(line[row[1]:row[2]]))]
+    # ローマ字の印の1字で始まる動詞（遅く｜**う**なり）を、IME の文節の顔の終わりが割っている（顔は 遅くう まで）なら、
+    # その字は IME が前の語と一緒に確定した余りで、後ろの動詞（唸り）の頭ではない。文法の印と同じに、読める文節の止めを
+    # 掛けない（2026-11-26 補正担当。CN_STRAY_SPLIT_SURE=0 で前のまま）
+    _stray_split = set()
+    if input_method == 'romaji' and __import__('os').environ.get('CN_STRAY_SPLIT_SURE') != '0':
+        for (c0, _c1), fe in face_end.items():
+            for i, p in stray.items():
+                t = toks[i]
+                if t.pos == '動詞' and p == t.start and isinstance(fe, int) and c0 <= t.start < fe < t.end:
+                    _stray_split.add(c0)
+    if _stray_split:
+        sure_starts = sure_starts | _stray_split
+    found = [row for row in found if not (row[4].get('drop_fix') and not (_sure_exempt and row[1] in sure_starts)
+                                          and _clause_reads(line[row[1]:row[2]])
+                                          and not _no_then_te_verb(line, row[1]))]
     # 元の文節がそのまま語として読めるなら、読み直しは組み立てがはっきり良くなるときだけ（読める並びと同じ高い敷居。
     # 見して→濃して: 学習した語の読みへ1打で寄せた。2026-10-24・うにさんの誤判定）
-    found = [row for row in found if not (row[0] < READABLE_CLAUSE_GAIN and _clause_reads(line[row[1]:row[2]]))]
+    # 世の中の表の組み立てに替えた形（新しいパン屋に: 表に すぱんや は無く ぱんや は在る）も、その表が決め手なので掛けない
+    found = [row for row in found if not (row[0] < READABLE_CLAUSE_GAIN and not (_sure_exempt and row[1] in sure_starts)
+                                          and not (_sure_exempt and row[4].get('vocab_form'))
+                                          and _clause_reads(line[row[1]:row[2]])
+                                          and not _no_then_te_verb(line, row[1]))]
     # IME の文節が、打った読みをそのまま身近な漢字の語の組（行＋幅＝ぎょう＋はば）にした形なら、1打戻して珍しい語
     # （行場）に替えない（うに 2026-11-02「行幅が行場に補正される」）。組の語が身近で読みも合う文節は、打った通り
     clause_typed = {(c[0], c[1]): c[2] for c in clauses}
@@ -4848,9 +5136,21 @@ def _keep_outside(line, result, out):
         import difflib
         ops = difflib.SequenceMatcher(None, line, got, autojunk=False).get_opcodes()
         pieces, back = [], []
+        # 元の行の、活用の形が合わない続き（見｜すらない: 正しい文には出ない形）の掛かる所は、同じ読みの書き替えでも
+        # 戻さない（見す→ミス は読みが同じでも、元の表記は文として成り立たない。2026-11-26 補正担当。
+        # CN_KEEP_OUTSIDE_SURE=0 で前のまま）
+        sure_spans = []
+        if __import__('os').environ.get('CN_KEEP_OUTSIDE_SURE') != '0':
+            try:
+                import morphology
+                _tk = list(morphology.tokenize(line))
+                sure_spans = [(_tk[i].start, _tk[i + 1].end) for i in _conjugation_mismatch(_tk) if i + 1 < len(_tk)]
+            except Exception:
+                sure_spans = []
         for tag, i1, i2, j1, j2 in ops:
             keep = got[j1:j2]
             if (tag != 'equal' and i1 < i2 and not any(x - 1 < i2 and i1 < y + 1 for x, y in odd)
+                    and not any(x < i2 and i1 < y for x, y in sure_spans)
                     and any('一' <= c <= '鿿' for c in line[i1:i2])
                     and _region_reading(line, i1, i2) == _region_reading(got, j1, j2)):
                 keep = line[i1:i2]
@@ -4934,7 +5234,8 @@ def with_last_keystroke_repair(fn):
             # 戻した行を入口に通す。入口は離れたキーや2打の滑りをこの上に重ねない
             # （重ねると読みが変わり、通し直しの意味が無い。時間も大半がその探索だった）
             # 同じ行の中で同じ戻しは1度だけ通す（3番目の道が1番目と同じ候補を試すことがある）
-            if text in seen:
+            # 見積もりで通さなかった候補（None）も、文法で確かな印の文節の試しでは通し直す（pass_screen が除けない）
+            if text in seen and not (seen[text] is None and SURE_TRIAL.get()):
                 return seen[text]
             import contextual_repair
             token = _ACTIVE.set(True)
@@ -4978,6 +5279,7 @@ def with_last_keystroke_repair(fn):
 
     def _after_mark(line, result, retry, options, decisions):
         held = []
+        from_clause = False
         found = repair(line, result, retry,
                        input_method=options.get('input_method', 'kana'),
                        decisions=decisions,
@@ -5025,6 +5327,7 @@ def with_last_keystroke_repair(fn):
                     alt = None
             if alt:
                 found = alt
+                from_clause = True
         if not found and options.get('input_method', 'kana') in ('kana', 'romaji'):
             # 3番目の道: 文の組み立てが大きく良くなる1打の置き換え（ごさいます→ございます・ありかとう→ありがとう）。
             # 紫・迷い・費用の高いかなの並びを手掛かりに、読みの並びの表や語の内側の門で止めずに試す（VOUCH_GAIN）
@@ -5050,9 +5353,15 @@ def with_last_keystroke_repair(fn):
             found = None
         if found and _breaks_kana_word(line, found, options.get('dict_index'), result):
             found = None
-        if found and _breaks_known_katakana(line, found, options.get('dict_index'), result):
+        # 世の中の表の組み立てに替えた形（スパン屋→パン屋: 片仮名の語の端の1字を抜く印）は片仮名を直すための形なので見ない
+        # （2026-11-26 補正担当。CN_VOCAB_FORM_KATAKANA=0 で前のまま）
+        if found and not (from_clause and isinstance(found[1], dict) and found[1].get('vocab_form')
+                          and __import__('os').environ.get('CN_VOCAB_FORM_KATAKANA') != '0') \
+                and _breaks_known_katakana(line, found, options.get('dict_index'), result, inside_clause=from_clause):
             found = None
         if found and _keeps_sure_mark(line, found):
+            found = None
+        if found and (_drops_no_before_nominal(line, found[0]) or _te_request_end(line, found[0])):
             found = None
         if not found:
             return _mark_rare_clauses(result, line, options)
@@ -5069,6 +5378,55 @@ def with_last_keystroke_repair(fn):
         return _settle_clause_forms(result, line, forms, options, decisions, weak=bool(inner.get('weak_pick')),
                                     stray=bool(inner.get('stray_del')), doubt=bool(inner.get('yomi_del')))
     return wrapped
+
+
+def _drops_no_before_nominal(line, text):
+    """戻した行 text が、元の行の連体の の（いつも｜の｜ぼやき が）を1字抜いただけか。の の後ろが動詞の連用形で、すぐ後ろに
+    格助詞・係助詞が付くなら、その連用形は名詞の使い方（ぼやき・始まり）で、の＋名詞のふつうの並び。抜く1打の根拠に
+    しない（2026-11-28 補正担当・正しい文の束: いつものぼやき → いつもぼやき）。CN_KEEP_NO_BEFORE_NOMINAL=0 で前のまま"""
+    import os
+    if os.environ.get('CN_KEEP_NO_BEFORE_NOMINAL') == '0' or not isinstance(text, str) or len(text) != len(line) - 1:
+        return False
+    import difflib
+    ops = [o for o in difflib.SequenceMatcher(None, line, text, autojunk=False).get_opcodes() if o[0] != 'equal']
+    if len(ops) != 1 or ops[0][0] != 'delete' or line[ops[0][1]:ops[0][2]] != 'の':
+        return False
+    try:
+        import morphology
+        toks = list(morphology.tokenize(line))
+    except Exception:
+        return False
+    i = ops[0][1]
+    for k, t in enumerate(toks):
+        if t.start == i and t.surface == 'の' and str(t.pos_sub or '').startswith('連体化') and 0 < k and k + 2 < len(toks):
+            v, p = toks[k + 1], toks[k + 2]
+            return (v.pos == '動詞' and str(v.infl_form or '').startswith('連用') and p.pos == '助詞'
+                    and str(p.pos_sub or '').startswith(('格助詞', '係助詞')) and v.end == p.start)
+    return False
+
+
+def _te_request_end(line, text):
+    """戻した行 text が、元の行の文の終わりの て（なでなでして。・見て！）だけを別の1字に替えたか。動詞の連用形＋て で
+    終わる文は頼みのふつうの言い方なので、その て を替える1打の根拠にしない（2026-11-28 補正担当・正しい文の束:
+    なでなでして → なでなでした）。CN_KEEP_TE_REQUEST_END=0 で前のまま"""
+    import os
+    if os.environ.get('CN_KEEP_TE_REQUEST_END') == '0' or not isinstance(text, str) or len(text) != len(line):
+        return False
+    diff = [i for i in range(len(line)) if line[i] != text[i]]
+    if not diff or line[diff[-1]] != 'て':
+        return False
+    i = diff[-1]
+    try:
+        import morphology
+        toks = list(morphology.tokenize(line))
+    except Exception:
+        return False
+    for k, t in enumerate(toks):
+        if t.start == i and t.surface == 'て' and str(t.pos_sub or '').startswith('接続助詞') and k > 0:
+            v = toks[k - 1]
+            end = k + 1 == len(toks) or toks[k + 1].pos == '記号'
+            return end and v.pos in ('動詞', '助動詞') and str(v.infl_form or '').startswith('連用') and v.end == t.start
+    return False
 
 
 def _reading_suspect(line, clauses):
@@ -5169,7 +5527,7 @@ def _kana_word_span(text, pos, end, dict_index):
     return best
 
 
-def _breaks_known_katakana(line, found, dict_index, result=None):
+def _breaks_known_katakana(line, found, dict_index, result=None, inside_clause=False):
     """1打の直し found が、紫も迷いも無い所の片仮名の語（世の中の語の表に在る2字以上の連なり）を崩すか。
     かな入力の片仮名は IME で変換して確定した語で、ひらがなの1打の打ち違いの跡ではない（デフォルトは**オン**で を
     ん に崩していた。2026-11-15）。紫か迷いが掛かっている所は、これまでどおり直してよい。
@@ -5201,6 +5559,12 @@ def _breaks_known_katakana(line, found, dict_index, result=None):
         while b < len(line) and kata(line[b]):
             b += 1
         if b - a < 2 or any(x < b and a < y for x, y in marks):
+            continue
+        # IME の文節を丸ごと読み直した直し（打った読み むすがしかっ）で、片仮名がその文節の内側に前後の字と挟まれて在る
+        # （む｜スガ｜歯科）なら、片仮名は IME が打ち違いの読みを変換した跡で、本人が確定した語ではない
+        # （2026-11-26 補正担当。CN_KATAKANA_INSIDE_CLAUSE=0 で前のまま）
+        if (inside_clause and lo < a and b < hi
+                and os.environ.get('CN_KATAKANA_INSIDE_CLAUSE') != '0'):
             continue
         if corrector._katakana_known_or_compound(line[a:b], dict_index):
             return True
@@ -6453,6 +6817,11 @@ def _rare_kanji_join(toks):
                and (j == i or toks[j - 1].end == toks[j].start)):
             j += 1
         run = toks[i:j]
+        # 漢数字＋助数詞（一斤・三匹）は数え方で、IME が読みを珍しい字に当てた形ではない（2026-11-28 補正担当）。
+        # CN_RARE_NUMERAL=0 で前のまま
+        if (len(run) >= 2 and run[0].pos_sub == '数' and all(t.pos_sub in ('数', '接尾:助数詞') for t in run)
+                and os.environ.get('CN_RARE_NUMERAL') != '0'):
+            run = []
         if len(run) >= 2:
             a, b = run[0].start, run[-1].end
             face = ''.join(t.surface for t in run)
@@ -6469,6 +6838,38 @@ def _rare_kanji_join(toks):
 RARE_KANJI_ONE = 600
 
 
+def _rare_without_homophone(line, sp, dict_index):
+    """line の sp の語の読みに、索引で語より順位の高い（身近な）別の表記が1つも無ければ True。調べられない時は False"""
+    import os
+    if os.environ.get('CN_RARE_NO_HOMOPHONE') == '0' or dict_index is None:
+        return False
+    face = line[sp[0]:sp[1]]
+    try:
+        import ime_reconvert as _R
+        rd = _region_reading(line, sp[0], sp[1])
+        if not _hira_str(rd):
+            return False
+        own = _R._rank(face)
+        faces = [f for f in dict_index.surfaces_for_reading(rd) if f != face]
+        if any(_R._rank(f) < own for f in faces):
+            return False
+        # 読みの打ち違いで出た稀の語（縮退を・流布委・下達せれ）もあるので、語の後ろが語として続く所だけ: 2字以上の漢字の
+        # 名詞が直に付く複合語（軍縮条約・陸生動物）か、形容動詞の語幹＋な（冗漫な）
+        import morphology
+        toks = list(morphology.tokenize(line))
+        k = [i for i, t in enumerate(toks) if t.start == sp[0] and t.end == sp[1]]
+        if not k or k[0] + 1 >= len(toks):
+            return False
+        t, q = toks[k[0]], toks[k[0] + 1]
+        if q.start != t.end:
+            return False
+        if q.pos == '名詞' and len(q.surface) >= 2 and _kanji_seq(q.surface) == q.surface:
+            return True
+        return (t.pos_sub or '') == '形容動詞語幹' and q.surface == 'な'
+    except Exception:
+        return False
+
+
 def _mark_rare_clauses(result, line, options):
     """読み直しが採れなかった行で、IME が明示的に稀と判定された語（稀代・現官）を出した文節は、迷いの印（紫）を
     元の行の上に残す（迷うなら紫: うに 10-18）。紫は「異様の印」で答えは変えない。"""
@@ -6482,8 +6883,15 @@ def _mark_rare_clauses(result, line, options):
         return result
     spans = [(t.start, t.end) for t in toks
              if t.pos == '名詞' and len(t.surface) == 2 and _kanji_seq(t.surface) == t.surface
-             and _restricted_face(t.surface) and not _general_common(t.surface)]
+             and _restricted_face(t.surface) and not _general_common(t.surface)
+             # 漢数字だけの数の語（二三・四五: 2つ3つの意味）は数を書いたもので、IME が稀の語を出した形ではない
+             # （2026-11-28 補正担当）。CN_RARE_NUMERAL=0 で前のまま
+             and not (t.pos_sub == '数' and __import__('os').environ.get('CN_RARE_NUMERAL') != '0')]
     spans = [sp for sp in spans if not _resplit_common(toks, sp)]
+    # 同じ読みに、もっと身近な別の表記（回路・幸運・玄関）が無い稀の語（軍縮・陸生・修道）は、IME が身近な語の代わりに
+    # 出した形ではなく、打った人が選んだ語。迷いの紫にしない（2026-11-28 補正担当・例文の正しい文）。
+    # CN_RARE_NO_HOMOPHONE=0 で前のまま
+    spans = [sp for sp in spans if not _rare_without_homophone(line, sp, options.get('dict_index'))]
     spans += _rare_kanji_join(toks)
     spans = [sp for sp in spans if not _everyday_example_noun(line[sp[0]:sp[1]])]
     spans = [sp for sp in spans if not _prefix_noun_parts(line[sp[0]:sp[1]])]

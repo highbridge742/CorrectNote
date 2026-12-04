@@ -269,6 +269,16 @@ def queue_release(app, channel, delay=None):
             return
         if _in_use(app, channel):
             # mid: the other tabs use this same child; it is not closed under their request
+            try:
+                import analysis_trace_log
+                pending = getattr(app, '_foreground_analysis_pending', None)
+                analysis_trace_log.note('release_postpone', channel=channel,
+                                        request=getattr(app, '_async_request', None) is not None,
+                                        context=getattr(app, '_async_context_scope', None) is not None,
+                                        background=getattr(app, '_async_background_request', None) is not None,
+                                        plan=bool(pending()) if callable(pending) else None)
+            except Exception:
+                pass
             queue_release(app, channel, delay)
             return
         if channel == 'foreground':
@@ -307,8 +317,16 @@ def queue_release(app, channel, delay=None):
 
 
 def _in_use(app, channel):
-    return _busy(app, channel) or (channel == 'foreground' and shares_worker(app)
-                                   and getattr(app, '_async_background_request', None) is not None)
+    if channel == 'foreground' and os.environ.get('CN_RELEASE_STALLED') != '0':
+        # 閉じる時の「最中」は、子への頼みが出ている時だけ（2026-11-30 取りまとめ 01:11Z・うにさん 11-01「10分で閉じる」）。
+        # 段取りが残っていても頼みが無ければ閉じ、次の頼みで作り直す（うにさんのアプリで、子が1時間以上 CPU 0 のまま閉じなかった）。
+        # 子を分け合うかの見分け（foreground_busy・_busy）は変えない。CN_RELEASE_STALLED=0 で前の形。試験: tests_release_stalled_20261130
+        busy = (getattr(app, '_async_request', None) is not None
+                or getattr(app, '_async_context_scope', None) is not None)
+    else:
+        busy = _busy(app, channel)
+    return busy or (channel == 'foreground' and shares_worker(app)
+                    and getattr(app, '_async_background_request', None) is not None)
 
 
 def release_prefetch(app):

@@ -1,5 +1,5 @@
 <h1>CorrectNote Manual</h1>
-<p class="muted">Version 1.20.0</p>
+<p class="muted">Version 1.20.1</p>
 <p class="lang-switch"><a href="README.md">日本語</a></p>
 <p class="store-badge"><a href="https://apps.microsoft.com/detail/9NJZGX71LHTZ?referrer=appbadge&amp;mode=direct"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Get it from Microsoft Store"></a> <a href="https://github.com/highbridge742/CorrectNote/releases/latest/download/CorrectNote.exe"><img src="assets/readme_manual/manual-097.svg" width="200" alt="Download the latest version directly from GitHub"></a></p>
 
@@ -65,6 +65,7 @@ What you type never leaves your PC; everything runs locally.
 <li><a href="#ctrl-navigation">Moving the cursor with Ctrl</a><ul><li><a href="#guide-cursor">Ctrl+Left/Right moves the cursor in a way suited to Japanese</a></li><li><a href="#guide-cursor-vertical">Ctrl+Up/Down moves between blocks of text</a></li></ul></li>
 <li><a href="#edit-shortcuts">Editing shortcuts</a><ul><li><a href="#guide-capslock">Delete characters with CapsLock</a></li><li><a href="#guide-copy">Copy with F1</a></li><li><a href="#guide-enter">Enter with F3</a></li><li><a href="#guide-paste">Paste with F4</a></li></ul></li>
 <li><a href="#shortcuts">Shortcut list</a></li>
+<li><a href="#privacy">What is saved</a></li>
 <li><a href="#credits">License and sources</a></li>
 </ol>
 </div>
@@ -780,6 +781,38 @@ While Ctrl is held, the stopping points are shown with a gray underline.</p>
 <tr><td class="k"><span class="kbd">Ctrl</span>+<span class="kbd">U</span><br><span class="kbd">Ctrl</span>+<span class="kbd">4</span></td><td>Underline on/off</td></tr>
 <tr><td class="k"><span class="kbd">Ctrl</span>+<span class="kbd">5</span></td><td>Strikethrough on/off</td></tr>
 </table>
+</section>
+
+<a name="privacy"></a>
+<section>
+<hr class="section-rule">
+<h2>What is saved</h2>
+<p>What you write and your settings are saved only on your PC. None of it is sent anywhere.</p>
+<table class="keys">
+<tr><th>What</th><th>Contents</th></tr>
+<tr><td>Tab text (session.json)</td><td>The contents of open tabs. The text of closed tabs is not kept</td></tr>
+<tr><td>Analysis cache (analysis_cache.json)</td><td>Saved analysis results. <b>It contains the text of your tabs as is</b> (so the next start does not have to analyze everything again). Nothing is kept for closed tabs or deleted text</td></tr>
+<tr><td>Backups (backups)</td><td>One per day for each changed tab. Setting the number to keep to 0 also deletes the existing ones after a confirmation</td></tr>
+<tr><td>Learned words and reselections</td><td>Words learned for corrections, and the spellings you chose again from candidates</td></tr>
+<tr><td>Word book (word_book.json)</td><td>Words registered in the word book</td></tr>
+<tr><td>Settings (settings.json)</td><td>Menu and button settings</td></tr>
+</table>
+
+<h3><span class="dot"></span>Deleting everything</h3>
+<p>Close the app, then delete the following folders to remove everything it saved.</p>
+<ul>
+<li><b>exe version</b>: the <b>data</b> and <b>savedata</b> folders next to the exe</li>
+<li><b>Microsoft Store version</b>: %LOCALAPPDATA%\Packages\(the CorrectNote package)\LocalCache\Local\CorrectNote</li>
+</ul>
+
+<h3><span class="dot"></span>Things to note</h3>
+<ul>
+<li><b>Quick Input and the clipboard</b>: when you open Quick Input from another app, it sends <span class="kbd">Ctrl+C</span> to pick up the selected text, so the clipboard contents are replaced. Even if you close it with <span class="kbd">Esc</span>, the content goes into the memo and is pasted into the original app.</li>
+<li><b>File links in the text</b>: clicking a file path (C:\…, \\server\…, file:///…) opens File Explorer with that file selected. It never runs the file or opens it with its associated app. For a path without an extension, the file with the matching name in the same folder is selected (the most recently modified one if there are several). A folder path opens that folder. A confirmation appears only for network shares (\\…). http and https links open in your browser.</li>
+<li><b>Badge in this manual</b>: the app itself does not communicate, but when you open this manual in a browser, the Microsoft Store badge image is loaded from the internet.</li>
+<li><b>Deletion log</b>: the deletion log for debugging is off by default. If a deletion_log.txt from an earlier version remains, you can delete it.</li>
+</ul>
+<p class="guide-back"><a href="#picture-index">Back to contents</a></p>
 </section>
 
 <a name="credits"></a>

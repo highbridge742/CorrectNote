@@ -279,6 +279,19 @@ def _plain_here(text, a, b):
         return True
     if t.pos == '助詞' and sub.startswith('副助詞') and p is not None and p.end == a and p.pos in ('記号', '名詞'):
         return True
+    if (os.environ.get('CN_IME_CLASS_PLAIN_COORD') != '0' and t.pos == '名詞' and sub.startswith('一般')
+            and len(t.surface) == 1 and '一' <= t.surface <= '鿿' and t.has_reading
+            and p is not None and p.end == a and p.pos == '助詞' and (p.pos_sub or '').startswith('並立助詞')
+            and k >= 2 and toks[k - 2].pos == '名詞' and toks[k - 2].end == p.start
+            and (q is None or (q.start == b and q.pos in ('記号', '助詞')))):
+        # 名詞と並べた漢字1字の普通名詞（配列と形）。IME は1字を音読みの単漢字で返すが、並べた語として立っている
+        # （2026-12-03 写しの比べ）。CN_IME_CLASS_PLAIN_COORD=0 で前のまま
+        try:
+            import ime_reconvert
+            if ime_reconvert._rank(t.surface) <= 520:
+                return True
+        except Exception:
+            pass
     if (t.pos == '形容詞' and len(t.surface) == 1 and '一' <= t.surface <= '鿿' and q is not None and q.start == b
             and q.pos == '動詞' and (q.infl_form or '').startswith('連用') and t.has_reading and q.has_reading):
         return True

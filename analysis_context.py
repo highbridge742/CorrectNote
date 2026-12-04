@@ -87,6 +87,16 @@ class ImeEvidence:
 def completed(value):
     """Attach proof only after receiving a completed worker result."""
     result=value['result']
+    try:
+        import result_intern
+        result=result_intern.intern(result)     # 同じ中身の診断・探した記録は1つの物に（本体の私用メモリ・2026-12-01）
+    except Exception:
+        pass
+    try:
+        import row_nouns
+        row_nouns.remember(result)     # 行の名詞（F5 の予測・自動候補・本体は形態素に掛けない・2026-11-30）
+    except Exception:
+        pass
     evidence=value.get('context_evidence')
     if evidence is not None:
         result=dict(result,_context_evidence=evidence)

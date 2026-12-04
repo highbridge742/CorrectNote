@@ -427,6 +427,12 @@ def _kun_noun_1(a, ap, a_reading):
 # **かなの形式名詞**（分かる｜わけ・する｜まえ・乗る｜わけ）。解析が わける・まえる の動詞に読んでも、言い切りの動詞に
 # 続くのは連体の形（2026-11-07・例文 Tatoeba の正しい文で (B) が紫にしていた）。CN_KZ_FORMAL_NOUN=0 で前のまま
 _FORMAL_NOUN_KANA = frozenset(('わけ', 'まえ', 'ため', 'はず', 'ほう', 'うち', 'まま', 'ところ', 'とき', 'ふり', 'つもり'))
+# 漢字1字で書く形式名詞（撮る｜分には・見る｜方が）。行の切れ端だけを解析すると 分 を 分る の動詞に読むことがある
+# （2026-11-28 補正担当・例文の正しい文: 写真を撮る分には → 等分）。CN_KZ_FORMAL_NOUN_KANJI=0 で前のまま
+_FORMAL_NOUN_KANJI = frozenset('分方訳為時事所筈様際内')
+# 人・言葉の名に付く接尾（カンナダ語・マケイン氏）。社・店 は打ち違いの片仮名の切れ端にも付くので入れない
+# （ジンテ社 → 自転車 の打ち違いを戻せなくなった）
+_KATA_NAME_SUFFIX = frozenset(('語', '氏', '人', '族', '派'))
 
 _PLURAL_TAIL = frozenset(('たち', '達', 'ら', 'ども', '共', '等'))
 
@@ -1815,7 +1821,11 @@ def is_odd_run(text, tokenize_fn, with_spans=False,
                 # CN_CASE_DEMO=0 で前のまま（2026-11-07 例文 Tatoeba の正しい文）
                 b_sf == 'で' and i + 2 < len(spans) and spans[i + 2][0] == b_e
                 and (spans[i + 2][2][0] or '') == 'も'
-                and __import__('os').environ.get('CN_CASE_DEMO') != '0'):
+                and __import__('os').environ.get('CN_CASE_DEMO') != '0') and not (
+                # 比べる より は格助詞の後ろにも付く（車でよりも・駅からより・彼により）。2026-11-28 補正担当・例文の
+                # 正しい文。CN_CASE_YORI=0 で前のまま
+                b_sf == 'より' and a_sf in ('で', 'に', 'と', 'から', 'へ')
+                and __import__('os').environ.get('CN_CASE_YORI') != '0'):
             _kz = True
         # (H) **並立の や は次の名詞を要る**（犬やも・内容やが）。
         #     や の直後に係助詞・格助詞が来る形は並べる相手が無い
@@ -1988,6 +1998,12 @@ def is_odd_run(text, tokenize_fn, with_spans=False,
                     source_honorific_name_ranges(text,case_only=True))
             if b_s in source_adjunct_edges:
                 continue
+        # 3字以上の片仮名の語（辞書に無い名前・言葉の名: カンナダ・マケイン）＋漢字の接尾（語・氏・人）は、名前に
+        # 接尾を付けたふつうの形（2026-11-28 補正担当・例文の正しい文）。CN_KATA_NAME_SUFFIX=0 で前のまま
+        if (_frag_hit and len(a_sf) >= 3 and all('ァ' <= c <= 'ヺ' or c == 'ー' for c in a_sf)
+                and a_sf[0] not in 'ァィゥェォッャュョヮーヶヵ' and b_sf and all(kanji(c) for c in b_sf)
+                and '接尾' in bp and b_sf in _KATA_NAME_SUFFIX and os.environ.get('CN_KATA_NAME_SUFFIX') != '0'):
+            continue
         if _frag_hit and _fragment_has_parallel_noun_context(text, a_s, b_e, tokenize_fn):
             # 未知の漢字名詞について、未知断片/未知の名詞結合を重ねて異様としない。
             # 活用・助詞接続の規則はこの分岐より前で検査済み。
@@ -2034,6 +2050,7 @@ def is_odd_run(text, tokenize_fn, with_spans=False,
         if (ap == '動詞:自立' and a_sf and a_sf[-1] in _U_DAN_KZ
                 and bp == '動詞:自立' and a_sf != b_sf
                 and not (b_sf in _FORMAL_NOUN_KANA and __import__('os').environ.get('CN_KZ_FORMAL_NOUN') != '0')
+                and not (b_sf in _FORMAL_NOUN_KANJI and __import__('os').environ.get('CN_KZ_FORMAL_NOUN_KANJI') != '0')
                 and not _renyou_compound_head(text, spans, i + 1)):
             if not source_range_contains(a_s,b_e):
                 out.append((a_sf, b_sf, a_s, b_e) if with_spans

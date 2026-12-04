@@ -115,6 +115,10 @@ def wrap(module, attr, kind='fixes', label=None):
             ret = fn(line, result, *a, **k)
             if _SCOPE:
                 _note(name, _result_changed(result, ret))
+            # どの段が直したかを答えに残す（stage_names・答えは変えない）
+            _sn = __import__('sys').modules.get('stage_names')
+            if _sn is not None and getattr(_sn._local, 'book', None) is not None:
+                _sn.note_result(name, result, ret)
             return ret
     else:
         def counted(*a, **k):
@@ -217,6 +221,15 @@ def _site_names(module):
 class _SiteList(list):
     def append(self, item):
         list.append(self, item)
+        # どの置き場が直したかを答えに残す（stage_names・答えは変えない）
+        try:
+            import sys
+            _sn = sys.modules.get('stage_names')
+            if _sn is not None and getattr(_sn._local, 'book', None) is not None:
+                _f = sys._getframe(1)
+                _sn.note_site(SITES.get(_f.f_lineno), item, _f)
+        except Exception:
+            pass
         if _SCOPE:
             try:
                 import sys

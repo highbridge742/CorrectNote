@@ -1,4 +1,5 @@
 """A user's explicitly collected phrases, separate from correction vocabulary."""
+from quiet_errors import note as _quiet   # 黙って捨てるエラーを数える（第3章の5・CN_QUIET_ERRORS）
 import json
 import os
 from pathlib import Path
@@ -239,7 +240,7 @@ class _WordBookNative:
             if ime_watch.composition_active(focus):
                 ime_watch.complete_composition(focus)
         except Exception:
-            pass
+            _quiet('word_book._WordBookNative._complete_own_composition#1')
 
     def _remember_focus(self, hwnd):
         if not hwnd or not self.user.IsWindow(hwnd):
@@ -550,7 +551,11 @@ class WordBook:
         self._pending_text = None
         self._drag_anchor = None
         try:
-            value = json.loads(self.path.read_text(encoding='utf-8'))
+            # 壊れていたら元のファイルを別名で残す（次の保存で単語が消えないように）・BOM 付きも読む（json_keep・2026-11-25）
+            import json_keep
+            value, _state = json_keep.read(str(self.path), want=dict)
+            if value is None:
+                raise ValueError('no word book')
             clean = lambda words: [s for s in words if isinstance(s, str) and s] if isinstance(words, list) else []
             saved_sets = value.get('sets')
             if isinstance(saved_sets, list) and len(saved_sets) == 4:
@@ -699,7 +704,7 @@ class WordBook:
                     widget.focus_force()
                     focus_trace.log('word book refocus %s front=%s' % (widget, focus_trace.foreground()))
             except Exception:
-                pass
+                _quiet('word_book.WordBook._give_back_after_open#1')
             return
         if native is None or not previous:
             return
@@ -708,7 +713,7 @@ class WordBook:
             done = give(previous[0]) if give is not None else native.restore_previous()
             focus_trace.log('word book give back done=%s front=%s' % (done, focus_trace.foreground()))
         except Exception:
-            pass
+            _quiet('word_book.WordBook._give_back_after_open#2')
 
     def open(self, give_back=False, outside=None, near_pointer=False):
         if self.window is not None:
@@ -921,17 +926,30 @@ class WordBook:
         self._emoji_images = []
         font = self.app._editor_font()
         line_height = tkfont.Font(root=self.window, font=font).metrics('linespace')
+        # 複数行の語は改行を入れたまま出し、2行目以降は1行目の半分の字（2026-11-24 うにさん「単語帳に複数行を登録した場合、
+        # 今は1行にまとめられた表示だが、改行も入れてひょうじする。ただし、2行目以降のフォントサイズは半分にする」）。
+        # 1行目は今までの語のボタン、2行目以降はその下の小さい字の札（押す・並べ替え・右クリックはボタンと同じ）。
+        # 入れる・コピーする中身は今までどおり改行込みの全文。CN_WORDBOOK_MULTILINE=0 で前の形（1行にまとめる）
+        multiline = os.environ.get('CN_WORDBOOK_MULTILINE') != '0'
+        small_font = None
+        small_height = 0
+        if multiline:
+            small_font = self._small_font(font)
+            small_height = tkfont.Font(root=self.window, font=small_font).metrics('linespace')
         for index, text in enumerate(self.words):
             row = tk.Frame(self.rows, bg=bg)
+            lines = text.replace(chr(13), '').split(chr(10))
+            rest = lines[1:] if multiline and len(lines) > 1 else []
+            shown = lines[0] if rest else text.replace(chr(13), '').replace(chr(10), ' ')
             # 本人の語なので、英語表示でも訳さない（ui_lang.raw）
-            button = tk.Button(row, text=ui_lang.raw(text.replace('\r', '').replace('\n', ' ')),
+            button = tk.Button(row, text=ui_lang.raw(shown),
                 command=lambda value=text: self.copy(value), bg=bg, fg=ink,
                 relief='flat', anchor='w', font=font, padx=8, pady=3,
                 cursor='hand2', takefocus=True)
             # Windows buttons retain native padding even at pady=0. Size
             # the row from the old actual padding, keeping the text size.
             gap = max(1, round((button.winfo_reqheight() - line_height) * .25))
-            row.configure(height=line_height + gap)
+            row.configure(height=line_height + gap + small_height * len(rest) + (2 if rest else 0))
             row.pack(fill='x')
             row.pack_propagate(False)
             button.configure(pady=0, bd=0, highlightthickness=0)
@@ -944,7 +962,20 @@ class WordBook:
             if image is not None:
                 self._emoji_images.append(image)
                 button.configure(image=image, compound='none')
-            button.place(x=0, y=0, relwidth=1, relheight=1)
+            if rest:
+                button.place(x=0, y=0, relwidth=1, height=line_height + gap)
+                note = tk.Label(row, text=ui_lang.raw(chr(10).join(rest)), bg=bg, fg=ink, font=small_font,
+                                anchor='nw', justify='left', padx=8, pady=0, cursor='hand2')
+                note.place(x=0, y=line_height + gap, relwidth=1, height=small_height * len(rest) + 2)
+                note.bind('<Button-3>', lambda e, i=index: self.remove_menu(e, i))
+                note.bind('<MouseWheel>', self._wheel)
+                note.bind('<ButtonPress-1>', lambda e, i=index: self._order_press(e, i), add='+')
+                note.bind('<B1-Motion>', self._order_motion, add='+')
+                note.bind('<ButtonRelease-1>',
+                          lambda e, value=text: None if self._order_release(e) else self.copy(value))
+                button._cn_note = note
+            else:
+                button.place(x=0, y=0, relwidth=1, relheight=1)
             button.bind('<Button-3>', lambda e, i=index: self.remove_menu(e, i))
             button.bind('<MouseWheel>', self._wheel)
             # 左ドラッグで並べ替え（数ピクセル動かしてから。手前ではクリックのまま）
@@ -971,6 +1002,18 @@ class WordBook:
         self.canvas.configure(scrollregion=self.canvas.bbox('all'))
         self.canvas.yview_moveto(1)
         self._no_ime_here()       # 作り直した語のボタンにも
+
+    SMALL_MIN_PT = 7
+
+    def _small_font(self, font):
+        """2行目以降の字: 1行目の半分の大きさ（最小 SMALL_MIN_PT）。"""
+        try:
+            f = tkfont.Font(root=self.window, font=font)
+            size = int(f.actual('size'))
+            half = -max(self.SMALL_MIN_PT, abs(size) // 2) if size < 0 else max(self.SMALL_MIN_PT, size // 2)
+            return (f.actual('family'), half)
+        except Exception:
+            return ('Yu Gothic UI', self.SMALL_MIN_PT)
 
     def _keep_above_bottom(self):
         """A book grown by a new word moves up rather than past the bottom of its screen

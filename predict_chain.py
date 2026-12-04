@@ -88,6 +88,19 @@ def _open(app, widget, owner, kind, expected):
         # うにさん「予測決定後に出す予測は、候補がフォーカスしていない状態にする」）。打鍵は本文へ・Enter は改行・下キーや
         # クリックで選ぶ。CN_PREDICT_CHAIN_NO_FOCUS=0 で前の形（F5 の形なら1つ目を選んだ形）
         kind = 'line_end'
+    if kind is None and owner == 'quick' and os.environ.get('CN_PREDICT_CHAIN_QUICK_NO_FOCUS') != '0':
+        # 簡易入力でも、続けて出す一覧は焦点を取らない形で（2026-11-28 11:34 JST うにさん「簡易入力で、行頭をF5から選択し
+        # 挿入したあと、次の予測候補が出ると、キーボードの文字を打っても入れられない」）。焦点を一覧へ移す前の形では、打った
+        # 字が一覧の上で捨てられていた。字のキーは auto_candidates.on_key が欄より先に見て、一覧を閉じて欄へそのまま渡す
+        # （本文の欄と同じ）。CN_PREDICT_CHAIN_QUICK_NO_FOCUS=0 で前の形
+        kind = 'line_end'
+        try:
+            import auto_candidates as _AC_tags
+            tags = tuple(widget.bindtags())
+            if _AC_tags.TAG not in tags:
+                widget.bindtags((_AC_tags.TAG,) + tags)
+        except Exception:
+            pass
     app._predict_chain_opening = True
     app._dropdown_passive = kind
     try:
@@ -103,6 +116,7 @@ def _open(app, widget, owner, kind, expected):
             shown = AC.passive(app)
             if shown is not None:
                 shown['where'] = AC._where(widget)         # 行末の自動の候補が同じ所へ出し直さない
+                shown['focus_target'] = widget             # 一覧をクリックした後の焦点はこの欄へ（簡易入力・CN_PREDICT_CHAIN_QUICK_NO_FOCUS）
         except Exception:
             pass
     app._predict_chain_opened_at = time.monotonic() if opened else None

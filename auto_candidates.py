@@ -50,11 +50,13 @@ def _setting(app, key):
 
 
 def line_end_on(app, environ=None):
+    """行の末尾で候補を自動で出すか（設定 f5_auto_line_end と CN_AUTO_LINE_END。=0 で出さない・前の形）。"""
     environ = os.environ if environ is None else environ
     return environ.get('CN_AUTO_LINE_END') != '0' and _setting(app, LINE_END_KEY)
 
 
 def hover_on(app, environ=None):
+    """オンマウスで再変換の候補を出すか（設定 hover_candidates と CN_HOVER_CANDIDATES。=0 で出さない・前の形）。"""
     environ = os.environ if environ is None else environ
     return environ.get('CN_HOVER_CANDIDATES') != '0' and _setting(app, HOVER_KEY)
 
@@ -239,9 +241,12 @@ def cursor_changed(app, widget):
     """カーソルが動いた（_sync_cursor_line から・軽い: 予約だけ）。"""
     if widget is not getattr(app, 'editor', None):
         return
-    if passive(app) is not None and passive(app).get('passive') == 'line_end':
+    shown = passive(app)
+    if (shown is not None and shown.get('passive') == 'line_end'
+            and shown.get('focus_target', widget) in (widget, None)):
+        # ほかの欄（簡易入力）で続けて出した一覧は、メモ欄のカーソルでは閉じない（2026-11-28・CN_PREDICT_CHAIN_QUICK_NO_FOCUS）
         where = _where(widget)
-        if where != passive(app).get('where'):
+        if where != shown.get('where'):
             close(app)                    # 行末を離れた
     if noun_warm_anywhere():
         warm_nouns(app, widget)           # 行末の自動の候補が切ってあっても・プログラムの動きでも（F5 で使う）
@@ -273,6 +278,47 @@ WARM_ROWS_PER_STEP = 4
 # CN_AUTO_NOUN_WARM_LATER=0 で前の形（1ms 後）
 WARM_DELAY_MS = 150
 
+# 下ごしらえの1回の仕事の時間の上限（2026-11-26・起動の止まり）。前は4行ずつで、最初の1回は助数詞の読みの表を作るのと
+# 重なって 0.3〜0.44 秒本体が止まった（写しの 3,000行・起動の測り）。上限を超えたら次の回へ回す（数える行・順番・答えは
+# 同じ）。CN_AUTO_NOUN_WARM_BUDGET=0 で前の形（WARM_ROWS_PER_STEP 行ずつ）
+WARM_STEP_BUDGET_S = 0.03
+# 助数詞の読みの表（reading_segments の lru_cache の表・一度だけ作る・約 0.26 秒）を、最初の下ごしらえの前に裏の糸で作る。
+# 作っている間は下ごしらえは待つ（WARM_TABLE_WAIT_MS ごとに見る）。表の中身は同じ関数で作るので同じ。
+# CN_AUTO_NOUN_WARM_TABLES_THREAD=0 で前の形（下ごしらえの中で本体が作る）
+WARM_TABLE_WAIT_MS = 30
+_TABLES = {}
+
+
+def _build_tables():
+    import reading_segments as RS
+    RS.native_counter_readings()
+    RS.native_counted_surface_readings()
+    RS.native_counted_surface_prefixes()
+
+
+def _tables_ready(app=None):
+    """表が出来ていれば True。まだなら裏の糸で作り始めて False（糸は1本だけ）。"""
+    if os.environ.get('CN_AUTO_NOUN_WARM_TABLES_THREAD') == '0':
+        return True
+    th = _TABLES.get('thread')
+    if (th is None and app is not None and os.environ.get('CN_AUTO_NOUN_WARM_AFTER_SETUP') != '0'
+            and (getattr(app, '_initial_setup', None) is not None or getattr(app, '_warmup', None) is not None)):
+        # 初回の準備（語を集める）・起動の下ごしらえ（辞書と索引・_warmup）の間は作り始めない（2026-11-28・同じプロセスの
+        # 糸なので本体の糸が待たされ、準備中のタブ替え＋打鍵が 250ms を超えた: tests_gui_initial_setup）。済んでから作る。
+        # CN_AUTO_NOUN_WARM_AFTER_SETUP=0 で前の形
+        return False
+    if th is None:
+        import threading
+
+        def run():
+            try:
+                _build_tables()
+            except Exception:
+                pass
+        th = _TABLES['thread'] = threading.Thread(target=run, name='cn-warm-tables', daemon=True)
+        th.start()
+    return not th.is_alive()
+
 
 # 周りの名詞の下ごしらえは、カーソルがどこで止まっても始める（2026-11-22・軽量化）。前は行頭（と行頭の候補の後）で
 # 止まった時だけで、行末や行の途中から空の行へ移ってすぐ F5 を押すと、周りの約70行の名詞を本体でその場で数えて
@@ -286,6 +332,12 @@ def warm_nouns(app, widget):
     _cancel(app, '_noun_warm_job')
     if os.environ.get('CN_AUTO_NOUN_WARM') == '0':
         return
+    try:
+        import row_nouns
+        if row_nouns.enabled():
+            return      # 行の名詞は解析の子の答えから取る（本体は形態素に掛けない・2026-11-30 うにさん「作り替える」）
+    except Exception:
+        pass
     try:
         import f5_predict
         if not f5_predict.clip_nouns_on():
@@ -305,8 +357,13 @@ def warm_nouns(app, widget):
         app._noun_warm_job = None
         try:
             import f5_predict
+            if not _tables_ready(app):
+                app._noun_warm_job = app.root.after(WARM_TABLE_WAIT_MS, step)     # 表を裏で作っている間は待つ
+                return
+            budget = os.environ.get('CN_AUTO_NOUN_WARM_BUDGET') != '0'
+            t0 = time.perf_counter()
             done = 0
-            while rows and done < WARM_ROWS_PER_STEP:
+            while rows and (time.perf_counter() - t0 < WARM_STEP_BUDGET_S if budget else done < WARM_ROWS_PER_STEP):
                 r = rows.pop(0)
                 line = widget.get('%d.0' % r, '%d.end' % r)
                 if line.strip() and line not in f5_predict._NOUN_MEMO:
@@ -495,6 +552,7 @@ SETTLE_S = 1.0     # 起動・タブの切り替えから、この間は出さ�
 
 
 def _settled(app, where):
+    """起動・タブの切り替えの直後（カーソルが一度動くまで）は自動の候補を出さない（CN_AUTO_SETTLE=0 で前の形）。"""
     st = getattr(app, '_auto_settle', None)
     if st is None or os.environ.get('CN_AUTO_SETTLE') == '0':
         return True
@@ -747,6 +805,16 @@ def _word_like(app, widget, pane, row, unit):
                 return False
         if '://' in text or text.lower().startswith('www.'):
             return False
+    if os.environ.get('CN_LINK_NO_REINPUT') != '0':
+        # パス（C:\…・\\…）・file: の URL の上も出さない（2026-12-01 14:39Z うにさん・text_links.at と同じ見分け）
+        try:
+            import text_links
+            start, end = unit.get('start'), unit.get('end')
+            if isinstance(start, int) and (text_links.at(line, start)
+                                           or (isinstance(end, int) and end > start and text_links.at(line, end - 1))):
+                return False
+        except Exception:
+            pass
     if os.environ.get('CN_HOVER_WORD_ONLY') == '0':
         return True
     word = text.strip()
@@ -826,10 +894,38 @@ def _pos_at(widget, event):
         return None
 
 
+# キーを打った後の止め（2026-12-01 13:53Z うにさん「オンマウスの候補表示は、キーを打ったあとはマウスカーソルを動かすまで表示しない。
+# デリートキーで下の行がマウス位置に入り込んできても、動かすまでは出さない」・CN_HOVER_AFTER_KEY_STILL）: on_key が押した時の
+# マウスの位置（画面の座標）を覚える。同じ位置の <Motion>（窓が出た・字が動いた時に Windows が送る）は動いたと見ない。
+# 違う位置へ動いたら止めを外す。止めの間は hover_show も出さない。試験: tests_hover_after_key_still_20261201
+def still_after_key_on(environ=None):
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_HOVER_AFTER_KEY_STILL') != '0'
+
+
+def _held_after_key(app, event=None):
+    """キーの後でマウスがまだ動いていない（True）。event があれば、その位置が押した時と違えば止めを外す。"""
+    held = getattr(app, '_hover_key_pointer', None)
+    if held is None or not still_after_key_on():
+        return False
+    if event is not None:
+        try:
+            where = (int(event.x_root), int(event.y_root))
+        except Exception:
+            where = None
+        if where is not None and where != tuple(held):
+            app._hover_key_pointer = None
+            return False
+    return True
+
+
 def on_motion(app, event):
     if not hover_on(app):
         return None
     widget = event.widget
+    if _held_after_key(app, event):
+        _cancel(app, '_hover_job')
+        return None
     if int(getattr(event, 'state', 0) or 0) & BUTTONS:
         _cancel(app, '_hover_job')
         return None
@@ -1108,6 +1204,8 @@ def _hover_ask(app, store=None):
             except Exception:
                 alive = False
             if not alive or analysis_async.state_key(app_) != getattr(app_, '_worker_state', None):
+                if store is None and hover_wake_on() and _wake_child(app_):
+                    raise _Busy()             # 子を待たない頼みで起こしている: 起きたら出し直す（_retry_later）
                 raise _GiveUp()               # 子がいない・子の持つ状態が違う（本体で作らない・次に止まった時にまた見る）
             if _no_supersede_on() and worker_in_use(app_):
                 raise _Busy()                 # 本体の行を捨てさせない（行と行の間に出し直す）
@@ -1121,6 +1219,64 @@ def _hover_ask(app, store=None):
                 mine['work'] = getattr(app_, '_analyze_work', None)
         raise _Deferred()
     return ask
+
+
+# 子が閉じている時（何もしない10分の後・memory_usage.queue_release）・子の持つ状態が今と違う時のオンマウス（2026-12-01 13:53Z
+# うにさん「オンマウスで単語の候補が出にくくなった気がする」・CN_HOVER_WAKE）: 前はあきらめて（_GiveUp）何も出さなかった。
+# 右クリックの一覧（f5_async._wake）と同じく、子を待たない頼み（kind='learn_tokens'・空の字・状態の写しが一緒に渡る）で
+# 起こし、その間は _Busy で見直す（HOVER_RETRY_MS ごと・HOVER_RETRY_S まで）。起きたら一覧の中身を待たない頼みで尋ねる。
+# 本体は待たない。試験: tests_hover_wake_20261201
+HOVER_WAKE_POLL_MS = 40
+HOVER_WAKE_TIMEOUT_S = 15.0
+
+
+def hover_wake_on(environ=None):
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_HOVER_WAKE') != '0'
+
+
+def _wake_child(app):
+    """子を起こす頼みを出した（または出している最中）なら True。本体の頼みが出ている時は出さない（False）。"""
+    waking = getattr(app, '_hover_wake', None)
+    if waking is not None:
+        if getattr(app, '_async_request', None) is not None and app._async_request[0] == waking:
+            return True
+        app._hover_wake = None
+    if getattr(app, '_closing', False) or getattr(app, '_async_request', None) is not None:
+        return False
+    import analysis_async
+    scope = ('hover_waking', time.monotonic())
+    try:
+        identifier = analysis_async._request(app, dict(kind='learn_tokens', text=''), scope)
+    except Exception:
+        identifier = None
+    if identifier is None:
+        return False
+    app._hover_wake = scope
+
+    def check():
+        if getattr(app, '_hover_wake', None) != scope:
+            return
+        try:
+            present, value = analysis_async._poll(app, scope)
+        except Exception:
+            present, value = False, None
+        if present and value is None:
+            if time.monotonic() - scope[1] < HOVER_WAKE_TIMEOUT_S:
+                try:
+                    app.root.after(HOVER_WAKE_POLL_MS, check)
+                    return
+                except Exception:
+                    pass
+            pending = getattr(app, '_async_request', None)
+            if pending is not None and pending[0] == scope:
+                app._async_request = None     # 答えが来ない: 解析を塞がない
+        app._hover_wake = None
+    try:
+        app.root.after(HOVER_WAKE_POLL_MS, check)
+    except Exception:
+        app._hover_wake = None
+    return True
 
 
 def _poll_asks(app, widget, key, snap):
@@ -1246,6 +1402,9 @@ def hover_show(app, widget, key, snap, between_rows=False, idle_child=False):
         return False                      # 頼んだ後に縮小・タブ替え・スクロール・打鍵・クリックがあった（遅れて届いた）
     if not hover_on(app) or busy(app, widget):
         return False
+    if _held_after_key(app):
+        app._hover_waiting = None
+        return False                      # キーの後、マウスをまだ動かしていない（CN_HOVER_AFTER_KEY_STILL）
     if hover_typed_recently(app):
         _retry_later(app, widget, key, snap)
         return False                      # 打ってから HOVER_TYPED_QUIET_S たつまで作らない（打鍵を待たせない）
@@ -1360,7 +1519,8 @@ def popup_made(app, dd, parts):
         try:
             focus = app.root.focus_get()
             if focus is None or focus not in _panes(app):
-                app.editor.focus_set()
+                # 開いた欄へ（簡易入力で続けて出した予測は簡易入力の欄へ・本体のメモ欄へ移さない・2026-11-28）
+                (parts.get('focus_target') or app.editor).focus_set()
         except Exception:
             pass
     try:
@@ -1378,6 +1538,15 @@ def on_key(app, event):
     """焦点を取らない窓が開いている時、本文の欄より先にキーを見る。"""
     keysym = getattr(event, 'keysym', '') or ''
     char = getattr(event, 'char', '') or ''
+    if keysym not in MODIFIER_KEYS and still_after_key_on():
+        # キーを打った後は、マウスを実際に動かすまでオンマウスの候補を出さない（2026-12-01 13:53Z うにさん）: 押した時の
+        # マウスの位置を覚え、待っていたオンマウスを取り消す
+        try:
+            app._hover_key_pointer = tuple(app.root.winfo_pointerxy())
+        except Exception:
+            app._hover_key_pointer = (None, None)
+        _cancel(app, '_hover_job')
+        app._hover_waiting = None
     if keysym not in MODIFIER_KEYS:
         app._auto_scroll_hold = False     # キーで動かした・打った（スクロールの後の止めを下ろす）
         app._auto_user_at = time.monotonic()

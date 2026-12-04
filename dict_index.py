@@ -483,9 +483,9 @@ class DictIndex:
         if not os.path.exists(path):
             return False
         try:
-            import pickle
+            import safe_pickle   # 読んでよい種類だけ（2026-11-27）
             with open(path, 'rb') as f:
-                stamp, parts = pickle.load(f)
+                stamp, parts = safe_pickle.load(f)
             if stamp != self._compact_stamp():
                 return False
             parts = tuple(parts)

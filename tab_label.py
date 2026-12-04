@@ -21,6 +21,7 @@ MIN_WIDTH_MAX = 40      # デバッグのパラメータの上限
 
 
 def enabled(environ=None):
+    """ファイルタブの名前を、タイトル・ファイル名の決まり（2026-11-16 うにさん）で付けるか（CN_TAB_LABEL_TITLE=0 で前の形）。"""
     environ = os.environ if environ is None else environ
     return environ.get('CN_TAB_LABEL_TITLE') != '0'
 

@@ -714,8 +714,14 @@ class KanaLineVerbAndPurple(unittest.TestCase):
             got = F._mark('みずをのむ。', {'corrected': 'みずを飲む。', 'odd_spans': [],
                                           '_kana_kept': ('水をのむ。', [(0, 2)])})
             self.assertFalse(got.get('odd_spans'))
+            # かなの名詞を漢字（水）に置いた文で費用の窓が消えるなら紫は付けない（2026-11-30 batch781）。前の形は
+            # CN_FSO_KANA_NOUN=0 で見る
             got = F._mark('みずをのむ。', {'corrected': 'みずを飲む。', 'odd_spans': []})
-            self.assertTrue(got.get('odd_spans'))
+            with _Env(CN_FSO_KANA_NOUN='0'):
+                got0 = F._mark('みずをのむ。', {'corrected': 'みずを飲む。', 'odd_spans': []})
+            self.assertTrue(got0.get('odd_spans'))
+            if F.still_odd('水を飲む。') is None:
+                self.assertFalse(got.get('odd_spans'))
 
     def test_sentence_final_noun_after_wo_read_as_verb(self):
         import wago_verb as W
@@ -852,7 +858,7 @@ class Batch549(unittest.TestCase):
         line = '雨がふるいっぽうで、'
         r = {'corrected': line, 'odd_spans': [[4, 9]], 'odd_reasons': [(4, 9, F.GENERIC)]}
         self.assertFalse(F.fill(line, r)['odd_spans'])
-        with _Env(CN_ODD_REASON_KANA_ENTRY='0'):
+        with _Env(CN_ODD_REASON_KANA_ENTRY='0', CN_ODD_REASON_KANA_NOUN='0'):
             self.assertTrue(F.fill(line, r)['odd_spans'])
 
 

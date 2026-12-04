@@ -49,6 +49,7 @@
 8. 切れ端の一時フォルダは起動ごとに作り、終わるときに消す。落ちて残ったものは、
    次に起動したとき2日より古ければ消す。
 """
+from quiet_errors import note as _quiet   # 黙って捨てるエラーを数える（第3章の5・CN_QUIET_ERRORS）
 import atexit
 import base64
 import os
@@ -187,7 +188,7 @@ def reserve_below(text, px):
         try:
             paper.note_below()
         except Exception:
-            pass
+            _quiet('appearance.reserve_below#1')
 
 
 class _Bits:
@@ -325,7 +326,7 @@ class _SliceFiles:
             try:
                 in_use.update(owner.names_in_use())
             except Exception:
-                pass
+                _quiet('appearance._SliceFiles.prune#1')
         for key, name in list(self.paths.items()):
             if len(self.paths) <= target:
                 break
@@ -489,8 +490,17 @@ def forward_wheel(event, pane):
                             x=event.x_root - pane.winfo_rootx(), y=event.y_root - pane.winfo_rooty(),
                             rootx=event.x_root, rooty=event.y_root)
     except Exception:
-        pass
+        _quiet('appearance.forward_wheel#1')
     return 'break'
+
+
+def _touch_overlay(widget, text):
+    """欄に重ねた Canvas に置いた指も、下の本文の欄のなぞり・タップに（paper_window.touch_overlay・CN_TOUCH_SCROLL_OVERLAY）。"""
+    try:
+        import paper_window
+        paper_window.touch_overlay(widget, text)
+    except Exception:
+        _quiet('appearance._touch_overlay#1')
 
 
 def _add_click_tag(widget):
@@ -566,7 +576,7 @@ class _Keeper:
             try:
                 cv.delete(item)
             except Exception:
-                pass
+                _quiet('appearance._Keeper.hold#1')
 
     def forget(self, name):
         item = self.items.pop(name, None)
@@ -574,14 +584,14 @@ class _Keeper:
             try:
                 self.cv.delete(item)
             except Exception:
-                pass
+                _quiet('appearance._Keeper.forget#1')
 
     def clear(self):
         if self.cv is not None:
             try:
                 self.cv.delete('all')
             except Exception:
-                pass
+                _quiet('appearance._Keeper.clear#1')
         self.items.clear()
 
     def names_in_use(self):
@@ -710,21 +720,21 @@ class Paper:
                     _ensure_tcl(self.t)
                     self.t.tk.call('::cn_paper_unguard', raw, _SLICES.solid())
                 except Exception:
-                    pass
+                    _quiet('appearance.Paper.set#1')
                 self._guarded = False
         else:
             for tag, _name, _range in self._slots:
                 try:
                     self.t.tk.call(raw, 'tag', 'configure', tag, '-background', color)
                 except Exception:
-                    pass
+                    _quiet('appearance.Paper.set#2')
         for cv in [self._below] + list(self._edges.values()):
             if cv is not None:
                 try:
                     cv.configure(bg=bg)
                     cv.itemconfigure('art', foreground=color)
                 except Exception:
-                    pass
+                    _quiet('appearance.Paper.set#3')
         self._below_key = None if changed else self._below_key
         self._edges_key = None
         self._dirty = True
@@ -751,12 +761,12 @@ class Paper:
             try:
                 self.t.after_cancel(job)
             except Exception:
-                pass
+                _quiet('appearance.Paper.flush#1')
         if self.decor is not None:
             try:
                 self.redraw()
             except Exception:
-                pass
+                _quiet('appearance.Paper.flush#2')
 
     def cover(self, top, height, border):
         """中央寄せの余白の覆い（app の _mask_navigation_margins が欄の色の Frame の代わりに
@@ -772,6 +782,7 @@ class Paper:
             return None
         cv._correctnote_paper_below = True      # typing_pointer: 欄の一部として扱う
         _add_click_tag(cv)
+        _touch_overlay(cv, self.t)
         self._covers.append((weakref.ref(cv), border, top))
         self._refresh_covers()
         return cv
@@ -799,7 +810,7 @@ class Paper:
                 return
             self.flush()
         except Exception:
-            pass
+            _quiet('appearance.Paper._on_scrolled#1')
 
     def user_scroll(self):
         """The wheel or a right drag is about to move this pane (app._scroll_pixels)."""
@@ -823,7 +834,7 @@ class Paper:
                     try:
                         self.t.tk.call(raw, 'tag', 'remove', slot[0], '1.0', 'end')
                     except Exception:
-                        pass
+                        _quiet('appearance.Paper._hide_for_scroll#1')
                     slot[2] = None
             self._hide_below()
             self._hide_edges()
@@ -832,7 +843,7 @@ class Paper:
             try:
                 self.t.after_cancel(self._rest_job)
             except Exception:
-                pass
+                _quiet('appearance.Paper._hide_for_scroll#2')
         try:
             self._rest_job = self.t.after(self.SCROLL_REST_MS, self._end_rest)
         except Exception:
@@ -846,13 +857,13 @@ class Paper:
                 self._rest_job = self.t.after(int(left * 1000) + 1, self._end_rest)
                 return
             except Exception:
-                pass
+                _quiet('appearance.Paper._end_rest#1')
         self._dirty = True
         self._view = self._view_mark()
         try:
             self.redraw()
         except Exception:
-            pass
+            _quiet('appearance.Paper._end_rest#2')
 
     def _on_changed(self, args=None):
         if self._through:
@@ -863,7 +874,7 @@ class Paper:
         try:
             self.queue()
         except Exception:
-            pass
+            _quiet('appearance.Paper._on_changed#1')
 
     def _on_tagged(self):
         if self._through:
@@ -871,7 +882,7 @@ class Paper:
         try:
             self.queue()
         except Exception:
-            pass
+            _quiet('appearance.Paper._on_tagged#1')
 
     def _on_destroy(self, event=None):
         if event is not None and event.widget is not self.t:
@@ -881,14 +892,14 @@ class Paper:
                 try:
                     self.t.after_cancel(job)
                 except Exception:
-                    pass
+                    _quiet('appearance.Paper._on_destroy#1')
         self._job = self._settle = self._rest_job = self._prewarm_job = self._hold_job = None
         self.decor = None
         if self._back is not None:
             try:
                 self._back.destroy()
             except Exception:
-                pass
+                _quiet('appearance.Paper._on_destroy#2')
             self._back = None
         self._through = False
         self._slots = []
@@ -900,14 +911,14 @@ class Paper:
         try:
             self.redraw()
         except Exception:
-            pass
+            _quiet('appearance.Paper._run#1')
 
     def _run_settled(self):
         self._settle = None
         try:
             self.redraw()
         except Exception:
-            pass
+            _quiet('appearance.Paper._run_settled#1')
 
     # ---------------------------------------------------------------- 描画
     def _raw(self):
@@ -922,7 +933,7 @@ class Paper:
                 self._raw_name = name
                 return name
         except Exception:
-            pass
+            _quiet('appearance.Paper._raw#1')
         return t._w
 
     def _border(self):
@@ -986,7 +997,7 @@ class Paper:
             try:
                 self.t.after_cancel(self._hold_job)
             except Exception:
-                pass
+                _quiet('appearance.Paper.note_below#1')
         try:
             self._hold_job = self.t.after(self.BELOW_HOLD_MS, self._run_hold, self.BELOW_HOLD_IDLE)
         except Exception:
@@ -1020,12 +1031,12 @@ class Paper:
                 self._hold_job = self.t.after_idle(self._run_hold, passes - 1)
                 return
             except Exception:
-                pass
+                _quiet('appearance.Paper._run_hold#1')
         self._anchor_hold = None
         try:
             self.redraw()
         except Exception:
-            pass
+            _quiet('appearance.Paper._run_hold#2')
 
     def _edge_boxes(self, W, H):
         """Text の余白（padx・pady）と枠の内側の帯 (x0, y0, x1, y1)。行は余白に描かれないので、
@@ -1083,7 +1094,7 @@ class Paper:
             try:
                 self.t.tk.call(raw, 'tag', 'delete', tag)
             except Exception:
-                pass
+                _quiet('appearance.Paper._drop_all#1')
         self._slots = []
         self._last = None
         self._hide_below()
@@ -1094,7 +1105,7 @@ class Paper:
             try:
                 self._below.place_forget()
             except Exception:
-                pass
+                _quiet('appearance.Paper._hide_below#1')
         self._below_key = None
 
     def redraw(self):
@@ -1257,7 +1268,7 @@ class Paper:
                 paper_window.detach_back(int(back.winfo_id()))
                 back.destroy()
             except Exception:
-                pass
+                _quiet('appearance.Paper._leave_through#1')
 
     def _draw_back(self, bits, W, H, settling):
         """後ろの Canvas に絵を置く。変わるのは窓の大きさ・装飾・配色の時だけ。"""
@@ -1296,7 +1307,7 @@ class Paper:
                 back.update_idletasks()
                 paper_window.repaint(int(self.t.winfo_id()))
             except Exception:
-                pass
+                _quiet('appearance.Paper._draw_back#1')
         _SLICES.trim()
 
     def _apply_slots(self, raw, bits, ox, oy, W, lines):
@@ -1344,7 +1355,7 @@ class Paper:
                 try:
                     t.tk.call(raw, 'tag', 'remove', slot[0], '1.0', 'end')
                 except Exception:
-                    pass
+                    _quiet('appearance.Paper._apply_slots#1')
                 slot[2] = None
         if not failed:
             self._retry = 0
@@ -1433,7 +1444,7 @@ class Paper:
             try:
                 self.t.after_cancel(self._settle)
             except Exception:
-                pass
+                _quiet('appearance.Paper._wait_settle#1')
         try:
             self._settle = self.t.after(self.SETTLE_MS, self._run_settled)
         except Exception:
@@ -1489,7 +1500,7 @@ class Paper:
                 if name:
                     self._place_art(cv, name, self._origin_used[0] - x, self._origin_used[1] - y)
             except Exception:
-                pass
+                _quiet('appearance.Paper._refresh_covers#1')
         self._covers = live
 
     def _ensure_below(self):
@@ -1507,6 +1518,7 @@ class Paper:
                        cursor='', takefocus=0)
         cv._correctnote_paper_below = True      # typing_pointer: 欄の一部として扱う
         _add_click_tag(cv)
+        _touch_overlay(cv, t)
 
         def forward(event, seq):
             options = dict(x=event.x_root - t.winfo_rootx(), y=event.y_root - t.winfo_rooty(),
@@ -1516,7 +1528,7 @@ class Paper:
             try:
                 options['time'] = int(event.time)
             except Exception:
-                pass
+                _quiet('appearance.Paper._art_canvas.forward#1')
             if seq == '<MouseWheel>':
                 options['delta'] = event.delta
             elif seq in ('<ButtonPress>', '<ButtonRelease>'):
@@ -1525,13 +1537,13 @@ class Paper:
                     try:
                         t.focus_set()
                     except Exception:
-                        pass
+                        _quiet('appearance.Paper._art_canvas.forward#2')
             try:
                 t.event_generate(seq, **options)
                 if seq == '<Motion>' and event.state & 0x100:
                     self._auto_scan(options['x'], options['y'])
             except Exception:
-                pass
+                _quiet('appearance.Paper._art_canvas.forward#3')
             return 'break'
 
         for seq in ('<ButtonPress>', '<ButtonRelease>', '<Motion>', '<MouseWheel>'):
@@ -1569,7 +1581,7 @@ class Paper:
                     try:
                         cv.place_forget()
                     except Exception:
-                        pass
+                        _quiet('appearance.Paper._draw_edges#1')
                 continue
             try:
                 if cv is None or not cv.winfo_exists():
@@ -1588,7 +1600,7 @@ class Paper:
             try:
                 cv.place_forget()
             except Exception:
-                pass
+                _quiet('appearance.Paper._hide_edges#1')
         self._edges_key = None
 
 

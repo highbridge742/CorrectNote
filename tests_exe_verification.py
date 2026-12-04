@@ -18,7 +18,8 @@ class ExeVerificationTests(unittest.TestCase):
         root = Path(V.__file__).resolve().parent
         modules = {'analysis_cache', 'contextual_repair', 'ime_colloquial',
                    'seed_japanese', 'word_book', 'menu_hover', 'tsf_worker',
-                   'boundary_colors', 'pos_font'} - set(missing)
+                   'boundary_colors', 'pos_font'} | set(V.stage_names(root))
+        modules -= set(missing)
         def code(name):
             return compile((root / (name + '.py')).read_text(encoding='utf8'),
                            name + '.py', 'exec')
@@ -61,6 +62,15 @@ class ExeVerificationTests(unittest.TestCase):
                      'boundary_colors', 'pos_font'):
             with self.subTest(name=name):
                 with self.assertRaisesRegex(AssertionError, 'module missing from EXE'):
+                    self.verify(missing=(name,))
+
+    def test_correction_stages_cannot_be_silently_omitted(self):
+        # 段は名前の字から読むので、抜けても EXE は動いてしまう（2026-12-03・R-20261203-07）
+        names = V.stage_names(Path(V.__file__).resolve().parent)
+        self.assertGreaterEqual(len(names), 48)
+        for name in (names[0], 'literal_guard', names[-1]):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(AssertionError, 'correction stage missing from EXE'):
                     self.verify(missing=(name,))
 
 

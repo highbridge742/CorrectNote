@@ -528,7 +528,25 @@ def table(app, rows):
     body = ['\t'.join(cols)]
     for st in states:
         body.append('\t'.join(str(st.get(c, '')) for c in cols))
+    mend_pane(app, states)
     return '\n'.join(head + body)
+
+
+def mend_pane(app, states):
+    """右の欄が「不一致」の行があって、補正欄の行の数が答えの行の数と違う時は、補正欄を組み直す（2026-12-01 うにさん「誤判定」
+    タブ: 補正欄の空の行が1つ消えて下が1行ずつずれたまま残った）。表はその前の姿を書く。組み直したら True。
+    CN_PANE_ROWS_GUARD=0 で前の形（何もしない）。試験: tests_pane_rows_guard_20261201"""
+    if os.environ.get('CN_PANE_ROWS_GUARD') == '0':
+        return False
+    if not any(st.get('右の欄') == '不一致' for st in states):
+        return False
+    try:
+        if app._pane_rows_ok(len(app.line_results)):
+            return False
+        app.root.after_idle(app._render_corrected)
+        return True
+    except Exception:
+        return False
 
 
 # --- この行を比べて解く（2026-11-21 補正担当の依頼: 誤判定タブ20行は、雲で今の補正ファイルと PC の IME 記録を通すと

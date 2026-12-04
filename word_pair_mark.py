@@ -69,6 +69,28 @@ def _faces_b(surf, rd, dict_index):
     return sorted({f for f in pool if f != surf and _kanji_any(f) and not _variant(surf, f)})
 
 
+def _kun_read_kango(a, b):
+    """漢字だけの組（1字の名詞＋1字の接尾）で、名詞の字を訓で読んだ読みしか無い所。どの字にも音読みがあるなら、辞書に
+    無い漢語（音で読む2字の語）を形態素が字ごとに分けて訓で読んだだけで、打った読みは別（その読みから作った候補は
+    当てにならない）。IME が訓の1字＋接尾を選んだ跡ではないので組にしない（2026-12-02・CN_WORD_PAIR_KUN_KANGO=0 で前の形）。"""
+    import os
+    if os.environ.get('CN_WORD_PAIR_KUN_KANGO') == '0':
+        return False
+    if len(a.surface) != 1 or len(b.surface) != 1 or not (_kanji_any(a.surface) and _kanji_any(b.surface)):
+        return False
+    try:
+        import kanji_onkun as O
+    except Exception:
+        return False
+    if not O.available():
+        return False
+    ra, rb = _hira(a.reading or ''), _hira(b.reading or '')
+    if O.is_on_reading(a.surface, ra):
+        return False
+    return (any(O.is_on_reading(a.surface, r) for r in O.readings_of(a.surface))
+            and any(O.is_on_reading(b.surface, r) for r in O.readings_of(b.surface)))
+
+
 def propose(text, dict_index):
     """[(start, end, 候補の並び)]。候補が複数の所も返す（置くかは呼ぶ側）。"""
     if dict_index is None:
@@ -94,6 +116,8 @@ def propose(text, dict_index):
         if b.pos == '名詞' and (b.pos_sub or '').startswith('接尾') and _kanji_any(b.surface):
             surf = a.surface + b.surface
             if S.codes(surf) or K.known_usage_tier(surf) is not None:
+                continue
+            if _kun_read_kango(a, b):
                 continue
             faces = _faces_a(surf, _hira(a.reading + b.reading), dict_index)
             if faces:

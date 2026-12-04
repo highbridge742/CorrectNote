@@ -40,10 +40,23 @@ class Double(unittest.TestCase):
 
 
 class TkDouble(unittest.TestCase):
+    # 2026-11-26 入口の見方を変えた（見ている動きは同じ）: 2026-11-23 うにさん「デバッグメニューから俯瞰の項目を削除し、
+    # チェックオンとして以降処理します」で、俯瞰は速い形（overview_fast.install(app).enter）だけになった。前は今の形の
+    # 入口 _overview_enter が呼ばれるのを見ていたので、速い形に入っても「入っていない」と落ちていた。
+    # 速い形の入口（enter）が1回呼ばれる／呼ばれないで確かめる
     def app(self):
         a = mock.MagicMock()
         a.RIGHT_AFTER_SCROLL_S = App.RIGHT_AFTER_SCROLL_S
+        a._overview = None
+        import overview_fast
+        self.fast = mock.MagicMock()
+        patcher = mock.patch.object(overview_fast, 'install', lambda app: self.fast)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         return a
+
+    def entered(self, a):
+        return self.fast.enter.call_count + a._overview_enter.call_count
 
     def test_tk_double_right_after_a_scroll_is_an_ordinary_press(self):
         a = self.app()
@@ -51,7 +64,7 @@ class TkDouble(unittest.TestCase):
         widget = object()
         event = NS(x_root=5, y_root=6)
         App._on_right_double(a, event, widget)
-        a._overview_enter.assert_not_called()
+        self.assertEqual(self.entered(a), 0)
         a._drag_press.assert_called_once_with(event, widget, True)
         self.assertEqual(a._r3_press, (5, 6))
 
@@ -59,13 +72,15 @@ class TkDouble(unittest.TestCase):
         a = self.app()
         a._r3_scrolled_at = None
         App._on_right_double(a, NS(), object())
-        a._overview_enter.assert_called_once()
+        self.fast.enter.assert_called_once()
+        self.assertEqual(self.entered(a), 1)
 
     def test_a_scroll_long_ago_does_not_count(self):
         a = self.app()
         a._r3_scrolled_at = app_module.time.monotonic() - 5
         App._on_right_double(a, NS(), object())
-        a._overview_enter.assert_called_once()
+        self.fast.enter.assert_called_once()
+        self.assertEqual(self.entered(a), 1)
 
     def test_the_mark_is_used_once(self):
         a = self.app()

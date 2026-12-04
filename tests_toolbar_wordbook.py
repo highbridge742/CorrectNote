@@ -504,6 +504,9 @@ r.after(30,tick);r.mainloop()
                 a.quick_input_btn.invoke(); root.update(); q = a._quick_text; quick = a._quick_win
                 q.delete('1.0', 'end'); q.insert('1.0', '保持する文字'); q.mark_set('insert', '1.2')
                 q.tag_add('sel', '1.0', '1.2'); root.update()
+                # 2026-10-15 うにさんの決まり: 開いているが前に無い簡易入力は、最小化せず前に出す。前に出ている時だけ最小化する。
+                # 試験を回す見えない机では窓が前（アクティブ）にならないので、ここは「前に出ている」形として見る（2026-11-26）
+                a._quick_window_is_active = lambda win: True
                 a.quick_input_btn.invoke(); until(lambda: quick.state() == 'iconic')
                 limit = time.monotonic() + .2
                 while time.monotonic() < limit: root.update(); time.sleep(.005)

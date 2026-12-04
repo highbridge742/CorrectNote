@@ -15,6 +15,7 @@ PARTICLE = 'を'
 
 
 def enabled(environ=None):
+    """F5 で渡り歩く語の単位から、頭か尻の助詞「を」を切り離すか（CN_F5_WO_SPLIT=0 で前の単位のまま）。"""
     environ = os.environ if environ is None else environ
     return environ.get('CN_F5_WO_SPLIT') != '0'
 

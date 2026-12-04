@@ -187,6 +187,41 @@ def _learned_view(app,value):
     return value if current==previous else dict(value,dependencies=current)
 
 
+def finished_rows_now(app,text,lines,results):
+    """タブを戻した時: 離れる前に済んでいた行を results（いまの空の行の並び）へすぐ戻す（2026-11-30 取りまとめ 02:22Z・
+    tests_learned_parked_20261108 の「戻ったタブで、離れる前に済んでいた行がすぐ見える」・CN_TAB_ROWS_NOW）。本文が離れた時と
+    同じ時だけ、字が同じで済んでいて今の状態でも同じ答えの行だけ。表示の単位の控えも同じ決まりで戻す。解析の段取りには触らない
+    （再開の時に restore_previous が同じ行を戻す）。戻した行の数を返す。試験: tests_tab_rows_now_20261130"""
+    import os
+    if os.environ.get('CN_TAB_ROWS_NOW')=='0':return 0
+    try:
+        owner=work.owner(app);base=previous_values(app,owner)
+        # 土台の選び方は restore_previous と同じ（裏で読んだ分があればそちら・CN_LEARNED_PARKED も同じ）
+        parked=getattr(app,'_bg_parked',{}).get(owner)
+        if parked and not background_compatible(app,parked):parked=None
+        if parked and parked.get('ctx') is not None:
+            base=dict(parked,suspect=parked.get('suspect_units',{}))
+            if os.environ.get('CN_LEARNED_PARKED')!='0':
+                base['dependencies']=learned_since(app,parked.get('dependencies'))
+        if not base or not base.get('lines') or len(base.get('results') or ())!=len(base['lines']):return 0
+        dependencies=state_key(app)
+        if not same_model_state(base.get('dependencies'),dependencies):return 0
+        old_lines=list(base['lines'])
+        if ('\n'.join(old_lines).rstrip('\n')!=text.rstrip('\n') or tuple(base.get('readings',()))!=_readings(app,owner)
+                or tuple(base.get('calculations',()))!=_calculations(app,owner)):return 0
+        n=0
+        for i,(r,line) in enumerate(zip(base['results'],lines)):
+            if i>=len(results) or not r or r.get('original')!=line or restored_without_proof(r):continue
+            if reusable_result(r) and result_compatible(app,r,base['dependencies'],dependencies):
+                results[i]=r;n+=1
+        if n and not choices_moved(base['dependencies'],dependencies):
+            app._units_cache.update(base.get('units',{}))
+            app._suspect_units_cache.update(base.get('suspect',{}))
+        return n
+    except Exception:
+        return 0
+
+
 def restore_previous(app,text,lines):
     """Restore the old inputs too, so the ordinary differential plan validates them."""
     owner=work.owner(app);base=previous_values(app,owner);open_rows=base
@@ -402,6 +437,19 @@ def restored_results(app,text,owner=None):
         elif restored_without_proof(result):rows.append(keep_answer(result))
         else:return None
     return rows
+
+
+def saved_whole(app,text,owner,dependencies,readings,calculations):
+    """控え（_completed_tabs）に、このタブの全部が同じ字・状態・読みの記録で済んである（字だけで見る・副作用なし）。
+    済んだタブを離れる時に、裏の休み（_bg_parked）へ同じ中身を二重に入れないための見分け（2026-12-01・本体の私用メモリ・
+    CN_PARK_COMPLETED_ONCE・試験 tests_park_completed_once_20261201）。"""
+    import os
+    if os.environ.get('CN_PARK_COMPLETED_ONCE')=='0':return False
+    saved=_registry(app).get(owner)
+    return bool(saved and saved['text']==text.rstrip('\n') and saved.get('dependencies')==dependencies
+                and tuple(saved.get('readings',()))==tuple(readings)
+                and tuple(saved.get('calculations',()))==tuple(calculations)
+                and all(reusable_result(r) for r in saved['results']))
 
 
 def park_background(app,state):

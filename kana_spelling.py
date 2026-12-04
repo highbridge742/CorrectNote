@@ -853,7 +853,28 @@ def _unjudged_rival(reading,face,native_nominals):
         # A zero cost is a stem or a bare character row, not a usage measure.
         # Close costs (検索・研削, 最後・最期) do not decide between senses.
         if cost and (own is None or cost<own-UNJUDGED_RIVAL_MARGIN):return True
+        # Close table costs (最後・最期 are both 91) say nothing either way.
+        # General word frequency then decides when the rival is clearly
+        # (ten times) more common: the judged rarer sense is not chosen.
+        if cost and own is not None and _clearly_more_common(rival,face):return True
     return False
+
+
+UNJUDGED_RIVAL_FREQ_MARGIN=100
+
+
+def _clearly_more_common(rival,face):
+    """wordfreq（同梱 ja_wordfreq、大きいほど稀）で rival が face より10倍以上よく使われるか。"""
+    import os
+    if os.environ.get('CN_UNJUDGED_RIVAL_FREQ','1')=='0':return False
+    try:
+        from ime_reconvert import _freq
+        wf=_freq()
+    except Exception:
+        return False
+    if not wf:return False
+    a,b=wf.get(rival),wf.get(face)
+    return a is not None and b is not None and a<=b-UNJUDGED_RIVAL_FREQ_MARGIN
 
 
 def _unjudged_verb_rival(reading,face,rivals):
@@ -2128,6 +2149,82 @@ def _adverb_function_tail(line, a, b):
                     for t in hit[1:]))
 
 
+def _kana_word_alone(line, a, b):
+    """打ったかなの語 line[a:b] が漢字に挟まれていない（前後の字が漢字でない）か。漢字の語に付いたかな（説明｜ぶん・
+    ゅうがく｜旅行）は、漢字の語の一部を打ち違えた所で、かなのまま書いた語ではない（2026-11-29 補正担当: 検査の全タブ比べで
+    説明文・修学旅行 の直しが消えた）。CN_SPELLING_KANA_ALONE=0 で見ない"""
+    import os
+    if os.environ.get('CN_SPELLING_KANA_ALONE') == '0':
+        return True
+    kj = lambda c: '一' <= c <= '鿿' or c == '々'
+    return not ((a > 0 and kj(line[a - 1])) or (b < len(line) and kj(line[b])))
+
+
+def _wago_noun_spelling(line, a, b, done, j1, j2):
+    """打ったかなの和語の名詞1語（ひととき・ゆかり）を、同じ読みの訓読みの漢字（一時）に置いた表記か。和語の名詞は
+    かなのまま（うに の決まり・kana_keep と同じ）。音読みだけで読める漢字（和紙・椅子）は替えたまま（2026-11-28 補正担当・
+    正しい文の束: すばらしいひととき → 一時）。CN_SPELLING_WAGO_NOUN=0 で前のまま"""
+    import os
+    if os.environ.get('CN_SPELLING_WAGO_NOUN') == '0':
+        return False
+    try:
+        from morphology import tokenize
+        import kana_keep
+        if not _kana_word_alone(line, a, b):
+            return False
+        hit = [t for t in tokenize(line) if t.start < b and a < t.end]
+        if not (len(hit) == 1 and hit[0].start == a and hit[0].end == b and hit[0].pos == '名詞'
+                and str(hit[0].pos_sub or '').startswith('一般') and len(line[a:b]) >= 3):
+            return False
+        face = done[j1:j2]
+        if not face or not all('一' <= c <= '鿿' or c == '々' for c in face):
+            return False
+        # この段の表記は打った読みのまま漢字に置いた形なので、読みは打ったかなと同じ
+        return not kana_keep.is_kango(face, line[a:b])
+    except Exception:
+        return False
+
+
+RIVAL_FACE_GAP = 60   # 置いた漢字の表記と、同じ読みの別の漢字の表記の身近さ（ime_reconvert._rank）の差がこれ以内なら迷う
+
+
+def _rival_noun_face(line, a, b, done, j1, j2):
+    """打ったかなの名詞1語（わし）を漢字に置いた表記で、同じ読みに身近さの近い別の漢字の名詞の表記（和紙・鷲・儂）が
+    在るか、置いた表記がその読みで一番身近な漢字の表記でないなら、どれを書くつもりか決められない。かなの名詞は
+    かなのままでも正しい書き方なので、置かずにかなへ戻す（2026-11-28 補正担当・正しい文の束: わしの → 和紙の）。
+    CN_SPELLING_RIVAL_FACE=0 で前のまま"""
+    import os
+    if os.environ.get('CN_SPELLING_RIVAL_FACE') == '0':
+        return False
+    try:
+        from morphology import tokenize
+        import ime_reconvert as R
+        kana = line[a:b]
+        if not _kana_word_alone(line, a, b):
+            return False
+        hit = [t for t in tokenize(line) if t.start < b and a < t.end]
+        if not (len(hit) == 1 and hit[0].start == a and hit[0].end == b and hit[0].pos == '名詞'
+                and str(hit[0].pos_sub or '').startswith('一般')):
+            return False
+        face = done[j1:j2]
+        if not face or not all('一' <= c <= '鿿' or c == '々' for c in face):
+            return False
+        all_faces = list(R._dict_faces(kana, 8))
+        if face not in all_faces:
+            return False          # 打ったかなと読みの違う直し（ふま → 服）は表記だけの置き換えではない
+        faces = [f for f in all_faces
+                 if f != face and f and all('一' <= c <= '鿿' or c == '々' for c in f)]
+        if not faces:
+            return False
+        mine = R._rank(face)
+        best = min(R._rank(f) for f in faces)
+        # 置いた表記がその読みで一番身近な表記なら置いたまま（ふく → 服 は 副 と近くても、打ち違いを直した所の表記を
+        # かなに戻すと直しが消える: tests_last_keystroke ふまを → 服を）。差の近さで戻すのは CN_SPELLING_RIVAL_GAP=1 の時だけ
+        return best < mine or (os.environ.get('CN_SPELLING_RIVAL_GAP') == '1' and best - mine <= RIVAL_FACE_GAP)
+    except Exception:
+        return False
+
+
 def finish(line, result, *args, **kwargs):
     out = _finish_core(line, result, *args, **kwargs)
     import os
@@ -2142,7 +2239,9 @@ def finish(line, result, *args, **kwargs):
     for tag, i1, i2, j1, j2 in ops:
         if (tag == 'replace' and i2 > i1 and all('ぁ' <= c <= 'ゖ' for c in line[i1:i2])
                 and any('一' <= c <= '鿿' for c in done[j1:j2])
-                and (_function_words_only(line, i1, i2) or _adverb_function_tail(line, i1, i2))):
+                and (_function_words_only(line, i1, i2) or _adverb_function_tail(line, i1, i2)
+                     or _wago_noun_spelling(line, i1, i2, done, j1, j2)
+                     or _rival_noun_face(line, i1, i2, done, j1, j2))):
             back.append((i1, i2, j1, j2))
     if not back:
         return out

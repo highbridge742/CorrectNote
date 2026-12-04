@@ -126,7 +126,17 @@ def doubts(line, before, result):
                         and len(n.surface) == 1 and _kanji(n.surface)
                         and (n.pos == '名詞' and (n.pos_sub or '').startswith(('接尾', '一般')))
                         and (j1 - 1 < n.end and t.start < max(j2, j1 + 1) + 1)
-                        and not _is_word(t.surface + n.surface)):
+                        and not _is_word(t.surface + n.surface)
+                        # 前の名詞に付いた接尾（最大｜化｜時 の 化）は切れ端ではなく語の続き（2026-12-02 PC の IME の記録・
+                        # CN_REWRITE_DOUBT_SUFFIX_HEAD=0 で前のまま）
+                        and not (_on('_SUFFIX_HEAD') and str(t.pos_sub or '').startswith('接尾') and k > 0
+                                 and toks[k - 1].pos == '名詞' and toks[k - 1].end == t.start)
+                        # 数＋助数詞（二｜本・三｜枚）は辞書に無くても普通の数え方で、切れ端ではない（2026-12-01 うにの
+                        # 変換タブ）。CN_REWRITE_DOUBT_COUNTER=0 で前のまま
+                        # 打った字が漢字（IME の選び違い: 日→二）の時だけ。かなや英字の打ち違いから数を作った所（さm→三）は見る
+                        and not (_on('_COUNTER') and str(t.pos_sub or '').startswith('数')
+                                 and line[i1:i2] and all(_kanji(c) for c in line[i1:i2])
+                                 and '助数詞' in str(n.pos_sub or ''))):
                     bad = True
         # 3. 例文に無い 名詞＋を／に＋動詞
         # 3 は既定で止める（例文に無い組は弱い根拠。PC の正しい文の紫が増えた 2026-11-14）。CN_REWRITE_DOUBT_FRAME=1 で見る

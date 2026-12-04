@@ -22,6 +22,13 @@ def pane_colors(theme):
 
 class FlashOnThemes(unittest.TestCase):
     def setUp(self):
+        # この試験は 11-23 の形（濃いオレンジ・ダークは幅を変えない）を見る。11-24 の青・ダークの幅3は
+        # tests_caret_flash_blue_20261124
+        # 2026-11-26: ライトの既定は暗めのオレンジ（うにさん 06:48Z・tests_caret_flash_orange_20261126）。この試験は 11-23 の形を
+        # CN_CARET_FLASH_ORANGE=0 と CN_CARET_FLASH_BLUE=0 で確かめる
+        p0 = mock.patch.dict(os.environ, {'CN_CARET_FLASH_ORANGE': '0', 'CN_CARET_FLASH_BLUE': '0', 'CN_CARET_FLASH_WIDE_DARK': '0'})
+        p0.start()
+        self.addCleanup(p0.stop)
         self.root = tk.Tk()
         self.root.withdraw()
         self.addCleanup(self.root.destroy)

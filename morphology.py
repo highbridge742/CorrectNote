@@ -73,13 +73,47 @@ def detached_symbol_separators(text):
     return tuple(out)
 
 
+# janome（import 約17MB・Tokenizer 約53MB）は最初に使う時まで読まない（2026-11-30・挙動関連担当の依頼:
+# 本体は形態素の表を読まない作りへ）。ここでは janome の包みがあるかだけを見る（janome/__init__ は小さい）。
+# _TOKENIZER は最初に属性を引いた時に本物の Tokenizer を作り、以後は本物に差し替わる。
+# 作れなかった時は前と同じく janome 無しの扱いに落とす（HAS_JANOME=False・_TOKENIZER=None）。
 try:
-    from janome.tokenizer import Tokenizer
-    _TOKENIZER = Tokenizer()
+    import janome as _janome_package  # noqa: F401
     HAS_JANOME = True
 except Exception:
-    _TOKENIZER = None
     HAS_JANOME = False
+
+_TOKENIZER_BUILD_LOCK = threading.Lock()
+
+
+def _real_tokenizer():
+    global _TOKENIZER, HAS_JANOME
+    with _TOKENIZER_BUILD_LOCK:
+        if not isinstance(_TOKENIZER, _LazyTokenizer):
+            return _TOKENIZER
+        try:
+            from janome.tokenizer import Tokenizer
+            real = Tokenizer()
+        except Exception:
+            HAS_JANOME = False
+            _TOKENIZER = None
+            raise AttributeError('janome is not available')
+        _TOKENIZER = real
+        return real
+
+
+class _LazyTokenizer:
+    """本物の Tokenizer を最初の属性で作る代わり（tokenize・sys_dic・matcher・user_dic）。"""
+    __slots__ = ()
+
+    def __getattr__(self, name):
+        real = _real_tokenizer()
+        if real is None:
+            raise AttributeError(name)
+        return getattr(real, name)
+
+
+_TOKENIZER = _LazyTokenizer() if HAS_JANOME else None
 
 # janome の Tokenizer は**1つだけ**作って使い回している。
 # この1つを複数のスレッドから同時に呼んではいけない

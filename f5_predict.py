@@ -24,6 +24,7 @@
 する判定は無くなった）。CN_F5_FIXED_ORDER=0 で前の形（手間で並べ替え・デバッグの窓のボタン）。
 個人のファイル（charngram.json など）は読まない。CN_F5_PREDICT=0 で前の形。
 """
+from quiet_errors import note as _quiet   # 黙って捨てるエラーを数える（第3章の5・CN_QUIET_ERRORS）
 import os
 import re
 
@@ -91,7 +92,7 @@ def candidates(app, widget, row, col, before):
         app._f5_custom_items = None         # 行頭・文末の候補（カスタム）の並び。predict が決める（回り込みの的）
         app._f5_close_items = None          # 閉じ括弧（記号だけでも自動の一覧から落とさない）
     except Exception:
-        pass
+        _quiet('f5_predict.candidates#1')
     try:
         got = fn(app, widget, row, col, before) or ()
     except Exception:
@@ -677,7 +678,19 @@ def row_nouns_head(line):
     return head[:cut + 1] if cut > 0 else head
 
 
-def _row_nouns(line):
+def known_row_nouns(line):
+    """F5 の予測・自動候補・表記ゆれの統一が数える行の名詞（2026-11-30 うにさん「作り替える」・row_nouns・CN_ROW_NOUNS_CHILD）。
+    解析の子の答えに付いた名詞を引く。答えの無い行は []（数えない・本体は形態素に掛けない）。=0 で前の形（row_noun_items）。"""
+    import row_nouns
+    if not row_nouns.enabled():
+        return row_noun_items(line)
+    got = row_nouns.known(line)
+    return got if got is not None else []
+
+
+def row_noun_items(line):
+    """その行の名詞 [(表記, 読み（平仮名・無ければ ''）), ...]（_row_nouns と同じ語・読みも一緒に覚える・表記ゆれの統一
+    spelling_unify が読みを使う・2026-11-29）。"""
     got = _NOUN_MEMO.get(line)
     if got is not None:
         return got
@@ -687,13 +700,18 @@ def _row_nouns(line):
         for t in tokenize(row_nouns_head(line)):
             s = (t.surface or '').strip()
             if t.pos == '名詞' and len(s) >= 2 and not s.isdigit() and any(ch.isalpha() for ch in s):
-                out.append(s)
+                yomi = (t.reading or '') if getattr(t, 'has_reading', True) else ''
+                out.append((s, _hira(yomi) if yomi else ''))
     except Exception:
         out = []
     if len(_NOUN_MEMO) >= AROUND_MEMO:
         _NOUN_MEMO.clear()
     _NOUN_MEMO[line] = out
     return out
+
+
+def _row_nouns(line):
+    return [s for s, _yomi in row_noun_items(line)]
 
 
 def around_nouns(widget, row, limit=NOUNS, rows=AROUND_ROWS):
@@ -709,7 +727,7 @@ def around_nouns(widget, row, limit=NOUNS, rows=AROUND_ROWS):
         if not line.strip():
             continue
         r = lo + k
-        for noun in _row_nouns(line):
+        for noun, _yomi in known_row_nouns(line):
             count[noun] = count.get(noun, 0) + 1
             near[noun] = min(near.get(noun, 10 ** 9), abs(r - row))
     return sorted(count, key=lambda n: (-count[n], near[n]))[:limit]
@@ -729,7 +747,7 @@ def _remember_custom(app, items):
     try:
         app._f5_custom_items = list(items)
     except Exception:
-        pass
+        _quiet('f5_predict._remember_custom#1')
 
 
 def _head_list(app, wide):
@@ -743,13 +761,32 @@ def no_conjunctions_on(environ=None):
     return environ.get('CN_PREDICT_NO_CONJUNCTIONS') != '0'
 
 
+# 三点リーダー・閉じ括弧の後も、文の終わり・読点の後と同じく、クリップボード → 近くの行で多い名詞の一覧を開く（2026-11-24
+# うにさん「…　や、　）の次にカーソルがあると、予測候補が開かない。開くようにする」）。前は形態素の文末の見分け・IME の予測の
+# どちらにも当たらず、一覧が空になって開かず、F5 は左の語の再変換に回っていた。接続詞は出さない。CN_PREDICT_AFTER_CLOSER=0 で前の形
+AFTER_CLOSER_CHARS = ('…', '‥', '）', ')', '」', '』', '】', '〕', '］', ']', '｝', '}', '〉', '》', '＞', '>', '”', '’', '〞')
+
+
+def after_closer_on(environ=None):
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_PREDICT_AFTER_CLOSER') != '0'
+
+
+def after_closer(before):
+    """カーソルの前（空白を除く）が三点リーダー・閉じ括弧か。"""
+    stripped = (before or '').rstrip()
+    return bool(stripped) and after_closer_on() and stripped[-1:] in AFTER_CLOSER_CHARS
+
+
 def ends_sentence_here(before):
     """カーソルの前が文の終わり・読点か（接続詞を出していた所）。ここで予測が空でも、F5 を左の語の再変換にしない
-    （2026-11-23 うにさん「句点のあとにF5を押すと、予測変換の候補が出ないで、句点の前の単語が再変換処理されている」）。"""
+    （2026-11-23 うにさん「句点のあとにF5を押すと、予測変換の候補が出ないで、句点の前の単語が再変換処理されている」）。
+    三点リーダー・閉じ括弧の後も同じ（CN_PREDICT_AFTER_CLOSER）。"""
     if not no_conjunctions_on():
         return False
     stripped = (before or '').rstrip()
-    return bool(stripped) and (stripped[-1:] in ('。', '！', '？', '!', '?', '．') or stripped.endswith(('、', '，')))
+    return bool(stripped) and (stripped[-1:] in ('。', '！', '？', '!', '?', '．') or stripped.endswith(('、', '，'))
+                               or after_closer(before))
 
 
 def after_head_mark_on(environ=None):
@@ -774,9 +811,83 @@ def after_head(app, before, wide):
     return before in heads or before.rstrip() in heads or before.strip() in [h.strip() for h in heads]
 
 
+# 前に使った所の続き（2026-11-24 うにさん「予測候補で行頭または文末ではない時、直前の単語を、それより1つ前に使ったところの
+# 後ろに続く文字を先頭候補に入れる。先頭だが閉じる括弧のほうが先で、その次」）。カーソルの直前の語（形態素の最後の語・終わりの
+# TOKEN_TAIL 字だけを形態素に掛ける）を、同じ欄のカーソルより前で最後に使った所（上へ探して最初に当たる所・今の所は除く）で
+# 探し、その後ろの字を、句読点・閉じ括弧・行末の手前まで（最長 PREV_CONTINUE_MAX 字）候補にする。探すのは Tk の文字の検索
+# （後ろ向き・上へ PREV_CONTINUE_SCAN 字まで）。見つからない・続きが空なら出さない。下・ほかのタブは見ない。
+# 行頭・文の終わり・読点・三点リーダー・閉じ括弧の後（ends_sentence_here）・見出しの印の後・英文の後には出さない。
+# CN_PREDICT_PREV_CONTINUE=0 で前の形
+PREV_CONTINUE_MAX = 20
+PREV_CONTINUE_SCAN = 200000
+_CONTINUE_STOPS = set('、。！？,.!?，．…‥' + chr(10)) | set(AFTER_CLOSER_CHARS)
+
+
+def prev_continue_on(environ=None):
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_PREDICT_PREV_CONTINUE') != '0'
+
+
+def last_word(before):
+    """カーソルの直前の語（形態素の最後の語・記号や空白の語は None）。"""
+    text = (before or '').rstrip()
+    if not text or text != (before or ''):
+        return None                     # 直前が空白なら語の続きではない
+    try:
+        from morphology import tokenize
+        tokens = [t for t in tokenize(token_tail(text)) if (t.surface or '').strip()]
+    except Exception:
+        return None
+    if not tokens:
+        return None
+    t = tokens[-1]
+    surface = t.surface or ''
+    if not surface or (t.pos or '') in ('記号', '補助記号') or not text.endswith(surface):
+        return None
+    return surface
+
+
+def prev_continue(app, widget, row, col, before):
+    """前に使った所の続き（字）。無ければ None。"""
+    if not prev_continue_on():
+        return None
+    stripped = (before or '').strip()
+    if not stripped or ends_sentence_here(before) or looks_like_head_mark(before):
+        return None
+    if en_after_on() and is_english(_last_sentence(before) if '_last_sentence' in globals() else before):
+        return None
+    word = last_word(before)
+    if not word:
+        return None
+    try:
+        here = '%d.%d' % (int(row), int(col))
+        start = widget.index('%s - %d chars' % (here, len(word)))
+        stop = widget.index('%s - %d chars' % (start, PREV_CONTINUE_SCAN))
+        found = widget.search(word, start, stopindex=stop, backwards=True, exact=True)
+        if not found or widget.compare(found, '>=', start):
+            return None
+        after = widget.get('%s + %d chars' % (found, len(word)), '%s + %d chars lineend' % (found, len(word)))
+    except Exception:
+        return None
+    out = []
+    for ch in after:
+        if ch in _CONTINUE_STOPS or len(out) >= PREV_CONTINUE_MAX:
+            break
+        out.append(ch)
+    got = ''.join(out)
+    return got if got.strip() else None
+
+
 def predict(app, widget, row, col, before):
-    """既定の候補（上の 1〜4）。カーソルの右に字が無ければ、開いたままの括弧の閉じを先頭に（CN_PREDICT_CLOSE_BRACKET）。"""
+    """既定の候補（上の 1〜4）。カーソルの右に字が無ければ、開いたままの括弧の閉じを先頭に（CN_PREDICT_CLOSE_BRACKET）。
+    その次に、前に使った所の続き（CN_PREDICT_PREV_CONTINUE）。"""
     got = list(_predict_core(app, widget, row, col, before) or ())
+    try:
+        cont = prev_continue(app, widget, row, col, before)
+    except Exception:
+        cont = None
+    if cont:
+        got = list(dict.fromkeys([cont] + got))
     # 行頭（左に字が無い・空白や記号だけ）には出さない（17:31Z うにさん「閉じ括弧は、行頭の予測には出さない」）
     import unicodedata
     at_head = not any(unicodedata.category(c)[0] in 'LN' for c in (before or ''))
@@ -786,7 +897,7 @@ def predict(app, widget, row, col, before):
             try:
                 app._f5_close_items = list(closers)        # 記号だけでも落とさない（CN_AUTO_NO_PUNCT_ITEMS の対象外）
             except Exception:
-                pass
+                _quiet('f5_predict.predict#1')
             got = list(dict.fromkeys(closers + got))
     return got
 
@@ -886,6 +997,8 @@ def _predict_core(app, widget, row, col, before):
         heads = list((HEAD_WIDE_OLD if wide else HEAD_NARROW))
         return by_effort(heads, used)
     stripped = before.rstrip()
+    if no_conjunctions_on() and after_closer(before):
+        return clip_and_nouns(app, widget, row)          # 三点リーダー・閉じ括弧の後（CN_PREDICT_AFTER_CLOSER）
     if stripped[-1:] in ('。', '！', '？', '!', '?', '．') or stripped.endswith(('、', '，')):
         if no_conjunctions_on():
             # 2026-11-23 うにさん「予測候補の、しかし　そして　また　などの接続詞の候補は無しにする。ニュアンスを予想する

@@ -1,5 +1,5 @@
 <h1>CorrectNote 説明書</h1>
-<p class="muted">バージョン 1.20.0</p>
+<p class="muted">バージョン 1.20.1</p>
 <p class="lang-switch"><a href="README.en.md">English</a></p>
 <p class="store-badge"><a href="https://apps.microsoft.com/detail/9NJZGX71LHTZ?referrer=appbadge&amp;mode=direct"><img src="https://get.microsoft.com/images/ja%20dark.svg" width="200" alt="Microsoft Store から入手"></a> <a href="https://github.com/highbridge742/CorrectNote/releases/latest/download/CorrectNote.exe"><img src="assets/readme_manual/manual-091.svg" width="200" alt="GitHub から最新版を直接ダウンロード"></a></p>
 
@@ -65,6 +65,7 @@
 <li><a href="#ctrl-navigation">Ctrlキーによるカーソル移動</a><ul><li><a href="#guide-cursor">Ctrl＋左右キーで日本語向けにカーソル移動</a></li><li><a href="#guide-cursor-vertical">Ctrl＋上下キーで本文のまとまりを移動</a></li></ul></li>
 <li><a href="#edit-shortcuts">編集のショートカット</a><ul><li><a href="#guide-capslock">CapsLockで文字を削除</a></li><li><a href="#guide-copy">F1でコピー</a></li><li><a href="#guide-enter">F3でエンター</a></li><li><a href="#guide-paste">F4でペースト</a></li></ul></li>
 <li><a href="#shortcuts">ショートカット一覧</a></li>
+<li><a href="#privacy">保存するもの</a></li>
 <li><a href="#credits">ライセンスと出典</a></li>
 </ol>
 </div>
@@ -750,6 +751,38 @@
 <tr><td class="k"><span class="kbd">Ctrl</span>+<span class="kbd">U</span><br><span class="kbd">Ctrl</span>+<span class="kbd">4</span></td><td>下線のオン・オフ</td></tr>
 <tr><td class="k"><span class="kbd">Ctrl</span>+<span class="kbd">5</span></td><td>取り消し線のオン・オフ</td></tr>
 </table>
+</section>
+
+<a name="privacy"></a>
+<section>
+<hr class="section-rule">
+<h2>保存するもの</h2>
+<p>書いた内容と設定は、お使いのPCの中だけに保存します。どれも外へは送りません。</p>
+<table class="keys">
+<tr><th>保存するもの</th><th>中身</th></tr>
+<tr><td>タブの本文（session.json）</td><td>開いているタブの内容。閉じたタブの本文は残りません</td></tr>
+<tr><td>解析の控え（analysis_cache.json）</td><td>解析の結果の控え。<b>タブの本文の文字がそのまま入ります</b>（次の起動で解き直さずに済ませるため）。閉じたタブや消した本文の分は残りません</td></tr>
+<tr><td>バックアップ（backups）</td><td>内容が変わったタブを1日に1つ。残す数を0にすると、確認のあとで今ある分も消えます</td></tr>
+<tr><td>学んだ語彙・選び直しの記録</td><td>補正のために覚えた語と、候補から選び直した表記</td></tr>
+<tr><td>単語帳（word_book.json）</td><td>単語帳に登録した語</td></tr>
+<tr><td>設定（settings.json）</td><td>メニューやボタンの設定</td></tr>
+</table>
+
+<h3><span class="dot"></span>消し方</h3>
+<p>アプリを閉じてから、次のフォルダを消すと、保存したものが全部消えます。</p>
+<ul>
+<li><b>exe 版</b>：exe と同じ場所にある <b>data</b> フォルダと <b>savedata</b> フォルダ</li>
+<li><b>Microsoft Store 版</b>：%LOCALAPPDATA%\Packages\（CorrectNote のパッケージ）\LocalCache\Local\CorrectNote</li>
+</ul>
+
+<h3><span class="dot"></span>気を付けること</h3>
+<ul>
+<li><b>簡易入力とクリップボード</b>：ほかのアプリから簡易入力を開くと、選んだ字を取り込むために <span class="kbd">Ctrl+C</span> を送ります。このため、クリップボードの中身が置き換わります。<span class="kbd">Esc</span> で閉じても内容は本文へ入り、元のアプリへ貼り付けます。</li>
+<li><b>本文のファイルのリンク</b>：ファイルのパス（C:\…・\\サーバー\…・file:///…）をクリックすると、エクスプローラーでそのファイルを選んだ状態にします。実行したり、関連付けで開いたりはしません。拡張子を抜いたパスは、同じフォルダで名前の合うファイルを選びます（いくつかあれば更新日時が最新のもの）。フォルダのパスはそのフォルダを開きます。ネットワークの共有フォルダ（\\…）の時だけ確認が出ます。http・https のリンクはブラウザーで開きます。</li>
+<li><b>説明書のバッジ</b>：アプリは通信しませんが、この説明書をブラウザで開くと、Microsoft Store のバッジの画像をインターネットから読み込みます。</li>
+<li><b>削除の記録</b>：デバッグ用の削除の記録は、既定でオフです。前の版の deletion_log.txt が残っていれば、消してかまいません。</li>
+</ul>
+<p class="guide-back"><a href="#picture-index">目次に戻る</a></p>
 </section>
 
 <a name="credits"></a>

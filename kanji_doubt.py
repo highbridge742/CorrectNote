@@ -239,6 +239,20 @@ def _fits_frame(face, frame):
         return True
 
 
+def _window_core_word(text, s, e):
+    """隣の語とつないだ窓 [s, e) の中の、常用外の字を含む語が辞書の1語（_dict_one_word）なら True。窓（は牡蠣・に好い）は
+    1語ではないので強い候補の決まりを素通りしていた（2026-11-28 補正担当・例文の正しい文: 私は牡蠣を → 紫）。
+    CN_KD_WINDOW_CORE=0 で前のまま"""
+    if os.environ.get('CN_KD_WINDOW_CORE') == '0':
+        return False
+    try:
+        from morphology import tokenize
+        hit = [t for t in tokenize(text) if s <= t.start and t.end <= e and outside(t.surface)]
+    except Exception:
+        return False
+    return len(hit) == 1 and (hit[0].start, hit[0].end) != (s, e) and _dict_one_word(text, hit[0].start, hit[0].end)
+
+
 def _dict_one_word(text, s, e):
     """[s, e) が解析の1語（読みの在る語）で、表の1語か kango_tier の層2以下の語か"""
     try:
@@ -302,7 +316,8 @@ def propose(text, store, dict_index):
         # （MIN_GAIN_READABLE 以上）か、後ろの 助詞＋述語 の組に候補は入り元の語は入らない時だけ
         # （2026-11-20 補正担当、うに 誤判定タブの正しい文。判断 POLICY.md D）。CN_KD_NEED_STRONG=0 で前のまま
         if (os.environ.get('CN_KD_NEED_STRONG') != '0' and g < N.MIN_GAIN_READABLE
-                and _dict_one_word(text, s, e) and not (frame and not _fits_frame(text[s:e], frame))):
+                and (_dict_one_word(text, s, e) or _window_core_word(text, s, e))
+                and not (frame and not _fits_frame(text[s:e], frame))):
             continue
         face = best if (len(ranked) == 1 and g >= N.MIN_GAIN_READABLE) else None
         key = next((k for k in best_by_core if k[0] < e and s < k[1]), None)

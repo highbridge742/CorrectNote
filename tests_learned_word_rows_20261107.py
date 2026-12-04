@@ -88,8 +88,13 @@ class LearnedWordRowsTests(unittest.TestCase):
                 if entry.is_file() and (entry.suffix == '.py' or entry.name in NAMES):
                     shutil.copy2(entry, dest / entry.name)
             (dest / '.ui-learned-test-isolated').touch()
+            # 2026-11-08 うにさん「過去に何を打ったかで補正が変わる処理を、一旦無効に」で、打った語を覚える道は既定で止めて
+            # ある（vocabulary.LEARNED_OFF・CN_LEARNED_HISTORY=1 で前のとおり覚える）。この試験は覚える道そのもの（覚えた語を
+            # 引いた行が答えを揃える・タブを丸ごと解き直さない）を見るので、覚える形で起こす（2026-11-28・見込みは変えない）
+            import os
+            env = dict(os.environ, CN_LEARNED_HISTORY='1')
             run = subprocess.run([sys.executable, '-B', '-X', 'utf8', str(dest / Path(__file__).name), '--child'],
-                                 cwd=dest, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 cwd=dest, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
                                  encoding='utf-8', errors='replace', timeout=280)
             self.assertEqual(run.returncode, 0, run.stdout)
             self.assertIn('LEARNED_WORD_ROWS_PASSED', run.stdout, run.stdout)

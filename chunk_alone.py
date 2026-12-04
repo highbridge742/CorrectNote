@@ -219,6 +219,11 @@ def _review(line, result, call, calcs=()):
     for s, e, quoted in found:
         if _gloss(line, s, e) or _glued(line, s, e):
             continue
+        if (s > 0 and _close(line[s - 1]) and 'ぁ' <= line[s] <= 'ゖ'
+                and os.environ.get('CN_CHUNK_ALONE_AFTER_QUOTE') != '0'):
+            # 閉じ括弧のすぐ後ろからひらがなで始まる語句（「…」とします）は、括弧の中を受けて続く文の残りで、
+            # 単体では頭の助詞が浮く（とします → 問います・2026-12-03 うにの誤判定タブ）。CN_CHUNK_ALONE_AFTER_QUOTE=0
+            continue
         if _hit(result.get('odd_spans'), s, e):
             todo.append((s, e))
         elif quoted:

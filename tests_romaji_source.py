@@ -36,7 +36,12 @@ class SourceKeyTests(unittest.TestCase):
         # Every removed key keeps its original neighbors. Intermediate
         # shortening cannot invent the physical relation of this pair.
         self.assertFalse(source_keys('yubinkyoku','べんきょう').proved)
-        self.assertFalse(source_keys('matcha','まっちゃ').proved)
+        # 2026-11-26 期待を変えた（前は matcha→まっちゃ は証明できない）。理由: うにさん 11-26「ローマ字表を1つにまとめる」で
+        # MS-IME の綴り ltu（っ）が表に入り、ma+[l]t[u]+cha の抜けた2打（missing_key）で読みに届くようになった。matcha そのものは
+        # 今も表の綴りではない（打ち直しの無い一致にはならない）ことと、届く道がその2打だけであることを確かめる
+        e=source_keys('matcha','まっちゃ')
+        self.assertNotEqual(e.edits,0)
+        self.assertEqual(e.operations,(('missing_key',2,'','l'),('missing_key',3,'','u')))
 
     def test_transposition_and_missing_key_are_explicit_evidence(self):
         e=source_keys('tangonotungaari','たんごのつながり')

@@ -1763,7 +1763,7 @@ def _char_floor_costs():
     return table
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=65536)   # 字の組の表に上限（挙動関連担当の測り 11-30）
 def _sub_cost(a, b):
     """
     1文字を別の文字に取り違えた費用。

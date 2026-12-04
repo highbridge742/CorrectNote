@@ -37,6 +37,18 @@ def assigned_string(path, name):
     raise AssertionError('{} was not found in {}'.format(name, path))
 
 
+def stage_names(root):
+    """correction_entry.STAGES の段の名前（読み込まずにソースから取る）。"""
+    path = Path(root) / 'correction_entry.py'
+    tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == 'STAGES'
+                for target in node.targets):
+            return [name for name, _purpose in ast.literal_eval(node.value)]
+    raise AssertionError('STAGES was not found in {}'.format(path))
+
+
 def strings(code):
     for value in code.co_consts:
         if isinstance(value, str):
@@ -91,6 +103,12 @@ def main(exe_path):
                    'word_book', 'menu_hover', 'tsf_worker',
                    'boundary_colors', 'pos_font'):
         assert module in pyz.toc, ('module missing from EXE', module)
+    # 補正の外の段は名前の字から読むので、PyInstaller がたどれずに抜けても EXE は動いてしまう（2026-12-03・
+    # 12-01 のビルドで 48 段のうち 37 段が無かった）。1つでも無ければ止める
+    stages = stage_names(root)
+    assert stages, 'correction_entry.STAGES is empty'
+    for module in stages:
+        assert module in pyz.toc, ('correction stage missing from EXE', module)
     assert 'seed_japanese.txt.gz' in archive.toc, (
         'seed lexicon missing from EXE', exe)
     private = {'vocabulary.json', 'session.json', 'last_choice.json',
@@ -111,11 +129,13 @@ def main(exe_path):
             'EXE contains stale Python code', module)
     from bundle_manifest import NAMES as BUNDLED_FILES
     for name in BUNDLED_FILES:
-        assert name in archive.toc, ('asset missing from EXE', name)
-        assert archive.extract(name) == (root / name).read_bytes(), (
+        # フォルダの中に置いたもの（typing_check_art/… ・2026-12-05）は、Windows の EXE では '\\' の名前になる
+        inside = next((n for n in (name, name.replace('/', '\\')) if n in archive.toc), None)
+        assert inside is not None, ('asset missing from EXE', name)
+        assert archive.extract(inside) == (root / name).read_bytes(), (
             'EXE contains stale asset', name)
-    print('EXE_VERIFIED APP_VERSION={} ENGINE_STAMP={} modules={} assets={} bytes={}'.format(
-        app_version, engine_stamp, len(modules), len(BUNDLED_FILES), exe.stat().st_size))
+    print('EXE_VERIFIED APP_VERSION={} ENGINE_STAMP={} modules={} stages={} assets={} bytes={}'.format(
+        app_version, engine_stamp, len(modules), len(stages), len(BUNDLED_FILES), exe.stat().st_size))
 
 
 if __name__ == '__main__':

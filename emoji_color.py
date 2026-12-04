@@ -35,6 +35,33 @@ EMOJI = re.compile(
     + _MODS + '*)*')
 
 POLL_MS = 90
+
+# 描き直しの回数・高さを減らす（案B・試し・2026-12-02 うにさん「試す」・CN_EMOJI_LESS_REPAINT・試験 tests_emoji_less_repaint_20261202）。
+# 既定はオフ（=1 でオン）。コマンドパレットの「絵文字の描き直しを減らす（試し）」で、再起動せずに切り替える（_LESS_OVERRIDE。保存はしない）。
+# 2026-12-03 既定オフに戻した（開発版も）: うにさん 07:34Z「絵文字は、1つだけ出もスクロールが変でした。修正が必要です」。オンの間は、
+# Tk の手すきの仕事が後回しになる時（解析の最中など）、置き直した重ねが前の位置に残り、動いた後も前の位置の画が描き直されずに残って
+# 二重に見えた（写しで右ドラッグ 0.75 秒・スクロールバー 0.9 秒。オフでは 0.35 秒未満）。試験 tests_emoji_scroll_ghost_20261203
+_LESS_OVERRIDE = None
+
+
+def less_repaint_on(environ=None):
+    if _LESS_OVERRIDE is not None:
+        return _LESS_OVERRIDE
+    environ = os.environ if environ is None else environ
+    value = environ.get('CN_EMOJI_LESS_REPAINT')
+    if value == '0':
+        return False
+    if value == '1':
+        return True
+    return False
+
+
+def toggle_less_repaint():
+    """オン・オフを入れ替える。入れ替えた後の値を返す。"""
+    global _LESS_OVERRIDE
+    _LESS_OVERRIDE = not less_repaint_on()
+    return _LESS_OVERRIDE
+SAME_VIEW_RETRIES = 5       # 同じ見え方で、置けなかった絵文字を見直す回数（_same_view）
 QUIET_POLL_MS = 1000
 # Variation selectors drawn as letters of their own. Tk 8.6.9 gives U+FE0F
 # (and U+FE0E) a width of its own (18px at 10pt) and draws a BMP base such as
@@ -408,9 +435,47 @@ class EmojiOverlay:
             for name in ('viewed', 'scrolled'):
                 observers.setdefault(name, []).insert(0, self._hide_glyphs)
             observers.setdefault('changed', []).append(lambda args=None: self.schedule())
+            # 中身・タグ（品詞のフォント・選択・隠し）が変わった印（_same_view・CN_EMOJI_SAME_VIEW_SKIP）
+            for name in ('changed', 'tagged'):
+                observers.setdefault(name, []).insert(0, self._bump_version)
         except Exception:
             pass
         self._tick()
+
+    def _bump_version(self, *args):
+        self._version = getattr(self, '_version', 0) + 1
+
+    def _same_view(self):
+        """見えている所が前回の出し直しの時と同じか（2026-12-01 取りまとめ 16:47Z・本体の止まり・CN_EMOJI_SAME_VIEW_SKIP）。
+        同じなら、見回り（_tick）と手すき（_idle）の出し直し（位置の問い合わせ・隠しの付け直し・欄の描き直し）を飛ばす（置いた
+        重ねはそのまま正しい）。refresh を直に呼ぶ所は今まで通り。ラベルを置けなかった絵文字がある時は、同じ見え方でも SAME_VIEW_RETRIES 回までは見直す。見るのは、
+        一番上と一番下の見えている行とその画面の位置・横の送り・欄の大きさ・中身とタグの版・焦点・フォント・折り返し。
+        どれか1つでも変われば今まで通り全部やり直す。試験: tests_emoji_same_view_20261201"""
+        if os.environ.get('CN_EMOJI_SAME_VIEW_SKIP') == '0':
+            self._view_sig = None
+            return False
+        w = self.w
+        try:
+            call = self._call
+            corner = '@%d,%d' % (w.winfo_width(), w.winfo_height())
+            top = w.tk.splitlist(call('dlineinfo', '@0,0'))
+            bottom = w.tk.splitlist(call('dlineinfo', corner))
+            sig = (str(call('index', '@0,0')), tuple(str(v) for v in top), str(call('index', corner)),
+                   tuple(str(v) for v in bottom), str(call('xview')), w.winfo_width(), w.winfo_height(),
+                   getattr(self, '_version', 0), w.focus_get() is w, str(call('cget', '-font')), str(call('cget', '-wrap')),
+                   len(self.labels), self._failed)
+        except Exception:
+            self._view_sig = None
+            return False
+        same = sig == getattr(self, '_view_sig', None)
+        self._view_sig = sig
+        if same and self._skipped:
+            # ラベルを置けなかった絵文字（画面の端で切れている等）がある: 同じ見え方でも数回は見直す（置けるようになるまで）
+            self._skip_retries = getattr(self, '_skip_retries', 0) + 1
+            return self._skip_retries > SAME_VIEW_RETRIES
+        if not same:
+            self._skip_retries = 0
+        return same
 
     def _stop(self, event=None):
         """The pane is going away: no timer may outlive it."""
@@ -427,18 +492,19 @@ class EmojiOverlay:
 
     def _tick(self):
         self.poll = None
+        outer = self._flush
         if self.stopped:
             return
         try:
             if not self.w.winfo_exists():
                 return
-            if not self._nothing_to_show():
+            if not self._nothing_to_show() and not self._same_view():     # 見えている所が同じなら置いた重ねのまま
                 self._flush = True
                 self.refresh()
         except Exception:
             pass
         finally:
-            self._flush = False
+            self._flush = self._flush_outer(outer)
         try:
             # With no emoji in the pane, the edits themselves bring the check (changed -> schedule): a slow look is
             # enough (2026-11-05: two panes woke the idle process 22 times a second for nothing)
@@ -484,14 +550,24 @@ class EmojiOverlay:
 
     def _idle(self):
         self.idle = None
+        outer = self._flush
         try:
-            if self.w.winfo_exists():
+            if self.w.winfo_exists() and not self._same_view():
                 self._flush = True
                 self.refresh()
         except Exception:
             pass
         finally:
-            self._flush = False
+            self._flush = self._flush_outer(outer)
+
+    def _flush_outer(self, outer):
+        """自分の回（_tick・_idle・_repaint_later）を終える時の _flush。自分の回の中の今すぐの描き直し（update_idletasks）が
+        手すきの _idle を回すと、前はその終わりで _flush を外し、外の回（動き出しの一歩の置き直し）の残り（_clear_old）が
+        呼んだ側の命令の中の扱いになって、前の場所の描き直しが後回しになった（間に重い仕事が入ると 0.2 秒ほど残った・
+        2026-12-03 取りまとめ 12:37Z）。外の回の値に戻す（CN_EMOJI_CLEAR_OLD_NOW=0 で前の形＝外す・試験 tests_emoji_first_step_20261203）"""
+        if os.environ.get('CN_EMOJI_CLEAR_OLD_NOW') == '0':
+            return False
+        return outer
 
     def _call(self, *args):
         """Read-only text commands straight to Tk. The app wraps the pane's
@@ -708,9 +784,46 @@ class EmojiOverlay:
         colors = {'': str(call('cget', '-bg'))}
         out = []
         skipped = self._skipped = set()   # visible emoji without a label
-        for offset, line in enumerate(text.split('\n')):
+        # 行ごとの控え（2026-12-02 取りまとめ・CN_EMOJI_ROW_CACHE・試験 tests_emoji_row_cache_20261202）: 同じ字の行の重ねの
+        # 位置・大きさ・地の色は、行の最初の絵文字の箱（bbox）からの位置で見ると、中身・タグの版・欄の大きさ・横の送り・焦点・フォント・
+        # 折り返しが同じなら変わらない。スクロールで行の上下の位置だけが動いた時は、最初の絵文字の箱を1回尋ね（今まで通りの尋ね方）、
+        # 横の位置と高さが控えと同じなら、控えた位置をずらして使う（ほかの絵文字の bbox・tag names を尋ね直さない）。
+        row_cache = None
+        if os.environ.get('CN_EMOJI_ROW_CACHE') != '0':
+            try:
+                sig = (getattr(self, '_version', 0), w.winfo_width(), w.winfo_height(), str(call('xview')), focused,
+                       str(call('cget', '-font')), str(call('cget', '-wrap')), width_of is len)
+                if getattr(self, '_row_cache_sig', None) != sig:
+                    self._row_cache = {}
+                    self._row_cache_sig = sig
+                row_cache = self._row_cache
+            except Exception:
+                row_cache = None
+        rows_text = text.split('\n')
+        for offset, line in enumerate(rows_text):
             row = line0 + offset
             base = lead if offset == 0 else 0
+            anchor = None
+            if row_cache is not None and offset > 0:
+                spans0 = emoji_spans(line)
+                got = row_cache.get(line) if spans0 else None
+                if got is not None:
+                    first_col0 = base + width_of(line[:spans0[0][0]])
+                    a0 = w.tk.splitlist(call('bbox', '%d.%d' % (row, first_col0)))
+                    if len(a0) == 4 and (int(a0[0]), int(a0[3])) == got[2]:
+                        entries, skipped_cols, _key = got
+                        y0 = int(a0[1])
+                        for x, dy, width, h, t, bg in entries:
+                            out.append((x, y0 + dy, width, h, t, bg))
+                            if len(out) >= MAX_LABELS:
+                                return out
+                        for col in skipped_cols:
+                            skipped.add((row, col))
+                        continue
+                if spans0:
+                    anchor = base + width_of(line[:spans0[0][0]])
+            row_start = len(out)
+            row_skipped = []
             for start, end in emoji_spans(line):
                 first_col = base + width_of(line[:start])
                 last_col = base + width_of(line[:end - 1])
@@ -727,6 +840,7 @@ class EmojiOverlay:
                     b = a
                 if len(a) != 4 or int(a[1]) != int(b[1]):
                     skipped.add((row, first_col))
+                    row_skipped.append(first_col)
                     continue
                 x, y, h = int(a[0]), int(a[1]), int(a[3])
                 width = int(b[0]) + int(b[2]) - x
@@ -741,6 +855,7 @@ class EmojiOverlay:
                     width = int(c[0]) - x
                 if width < 4 or h < 4:
                     skipped.add((row, first_col))
+                    row_skipped.append(first_col)
                     continue
                 tags = w.tk.splitlist(call('tag', 'names', '%d.%d' % (row, first_col)))
                 # Leave the insertion cursor's pixels at both edges visible.
@@ -748,22 +863,34 @@ class EmojiOverlay:
                             self._hex(self._background(tags, focused, colors))))
                 if len(out) >= MAX_LABELS:
                     return out
+            if anchor is not None and row_start < len(out) and not row_skipped:
+                a0 = w.tk.splitlist(call('bbox', '%d.%d' % (row, anchor)))
+                first = out[row_start]
+                if len(a0) == 4 and int(a0[1]) == first[1]:
+                    y0 = int(a0[1])
+                    row_cache[line] = ([(x, y - y0, width, h, t, bg) for x, y, width, h, t, bg in out[row_start:]],
+                                       [], (int(a0[0]), int(a0[3])))
         return out
 
     def _view_moved(self):
         # Where the first row sits on screen, not yview's fractions: Tk keeps
         # refining those while it measures rows in the background, with
         # nothing moving (each poll then drew the pane again for nothing).
-        try:
-            line = self.w.tk.splitlist(self._call('dlineinfo', '@0,0'))
-            view = (str(self._call('index', '@0,0')), str(line[1]) if len(line) > 1 else '',
-                    str(self._call('xview')))
-        except Exception:
+        view = self._view_signature()
+        if view is None:
             return False
         moved, self._view = view != self._view, view
         return moved
 
-    def _repaint(self, cols, later=True):
+    def _view_signature(self):
+        try:
+            line = self.w.tk.splitlist(self._call('dlineinfo', '@0,0'))
+            return (str(self._call('index', '@0,0')), str(line[1]) if len(line) > 1 else '',
+                    str(self._call('xview')))
+        except Exception:
+            return None
+
+    def _repaint(self, cols, later=True, band=None, now=True):
         """Draw the pane's text again under the label columns (an Expose).
 
         Tk moves rows by copying their pixels: when it scrolls, and when a row
@@ -775,10 +902,13 @@ class EmojiOverlay:
         top. Once more a little later, for a copy Tk makes after this refresh."""
         w = self.w
         x0, x1 = max(0, int(cols[0])), min(w.winfo_width(), int(cols[1]))
-        if x1 > x0:
+        y0, y1 = 0, w.winfo_height()
+        if band is not None:
+            y0, y1 = max(0, int(band[0])), min(y1, int(band[1]))
+        if x1 > x0 and y1 > y0:
             try:
-                w.event_generate('<Expose>', x=x0, y=0, width=x1 - x0, height=w.winfo_height())
-                if self._flush:
+                w.event_generate('<Expose>', x=x0, y=y0, width=x1 - x0, height=y1 - y0)
+                if self._flush and now:
                     # Now, in this turn: during a wheel glide the next step
                     # (a timer) came before Tk's own redraw, so a copy was on
                     # screen all along the glide (うにさん「だめでした」). Only
@@ -791,6 +921,7 @@ class EmojiOverlay:
             pending = self._repaint_cols
             self._repaint_cols = cols if pending is None else (
                 min(pending[0], cols[0]), max(pending[1], cols[1]))
+            self._repaint_view = self._view_signature() if less_repaint_on() else None
             if self._repaint_job is None:
                 try:
                     self._repaint_job = w.after(60, self._repaint_later)
@@ -814,18 +945,24 @@ class EmojiOverlay:
             x0, x1 = max(0, int(cols[0])), min(w.winfo_width(), int(cols[1]))
             if x1 > x0:
                 w.event_generate('<Expose>', x=x0, y=0, width=x1 - x0, height=w.winfo_height())
+                self._pre_exposed = (x0, x1)       # Tk が写す前に描き直させた列（refresh の今すぐの描き直しを省く）
         except Exception:
             pass
 
     def _repaint_later(self):
         self._repaint_job = None
+        if less_repaint_on() and getattr(self, '_repaint_view', None) is not None \
+                and self._view_signature() == self._repaint_view:
+            self._repaint_cols = None          # 見えている所が変わっていない: Tk は写していない（60ms 後の描き直しを省く）
+            return
         cols, self._repaint_cols = self._repaint_cols, None
         if cols is not None and not self.stopped:
+            outer = self._flush
             self._flush = True
             try:
                 self._repaint(cols, later=False)
             finally:
-                self._flush = False
+                self._flush = self._flush_outer(outer)
 
     @staticmethod
     def _columns(*groups):
@@ -913,6 +1050,10 @@ class EmojiOverlay:
                 self._repaint(self._columns(found))
             return
         old = self.shown
+        # 前に置いた重ねの場所（動かす・外すもの）。重ねの窓が動くのは Tk の手すきの時で、その時にはもう欄の字は描き終わっていて、
+        # 前の場所に重ねの画が残った（次に欄を描くまで二重に見えた・2026-12-03 うにさん「1つしかないですが、2つに見えます」）。
+        # 動いた後でその場所を描き直させる（_clear_old・CN_EMOJI_CLEAR_OLD=0 で前の形）
+        gone = [(p[0], p[1], p[2], p[3]) for i, p in enumerate(old) if i >= len(found) or found[i][:4] != p[:4]]
         import tkinter as tk
         for i, (x, y, width, h, text, bg) in enumerate(found):
             if i < len(self.labels):
@@ -920,28 +1061,139 @@ class EmojiOverlay:
             else:
                 label = tk.Label(self.w, bd=0, highlightthickness=0, padx=0, pady=0,
                                  cursor=str(self.w.cget('cursor')) or 'xterm',
-                                 takefocus=0)
+                                 takefocus=0, anchor='n')      # 下の端で切れた行は画の上の分を見せる（_full_height）
                 for seq in _FORWARD:
                     label.bind(seq, lambda e, s=seq: self._forward(e, s))
                 self.labels.append(label)
             if i < len(self.shown) and self.shown[i] == found[i]:
                 continue
+            cut = self._top_cut(y)          # 上の端で切れた行: 欄の内側より上の分（_top_cut）
             try:
-                label.configure(image=self._image(text, width, h, bg))
+                label.configure(image=self._image(text, width, self._full_height(x, y, h), bg),
+                                anchor='s' if cut else 'n')
             except Exception:
                 # No colour after all: Tk's own glyphs must show.
                 self._failed = True
                 self._unhide_all()
                 raise
+            if cut >= h:
+                label.place_forget()
+                continue
             # bbox is measured from the window's outer edge; place would
             # otherwise start inside the pane's padding.
-            label.place(x=x, y=y, width=width, height=h, bordermode='outside')
+            label.place(x=x, y=y + cut, width=width, height=h - cut, bordermode='outside')
         for label in self.labels[len(found):]:
             label.place_forget()
         self.shown = found
         cols = self._columns(old, found)
         if cols is not None:
-            self._repaint(cols)
+            if less_repaint_on():
+                pre = getattr(self, '_pre_exposed', None)
+                covered = pre is not None and pre[0] <= max(0, int(cols[0])) and pre[1] >= min(self.w.winfo_width(), int(cols[1]))
+                rows = [(p[1], p[1] + p[3]) for group in (old, found) for p in group]
+                band = (min(a for a, _ in rows) - 2, max(b for _, b in rows) + 2) if rows else None
+                self._pre_exposed = None
+                self._repaint(cols, band=band, now=not covered)
+            else:
+                self._repaint(cols)
+        if gone:
+            self._clear_old(gone)
+
+    def _top_cut(self, y):
+        """上の端で切れた行の、欄の内側（枠と余白の内）より上にはみ出す画素。Tk は上の端で切れた字の本来の箱（上が負）を返し、
+        前は重ねの窓を欄の枠と余白の上まで置いた。3px ずつ動かすと、枠の所の 3px が欠けるコマが1つおきに出た（2026-12-03
+        取りまとめ 12:37Z「上下半分が欠けて見える」を調べて見つけた・欄の内側の外に置いた子は窓を閉じる時に落ちる率も上がった
+        〔2026-11-07〕）。重ねの窓は欄の内側から置き、画の下の分を見せる。CN_EMOJI_EDGE_CROP=0 で前の形・
+        試験 tests_emoji_edge_crop_20261203"""
+        if os.environ.get('CN_EMOJI_EDGE_CROP') == '0':
+            return 0
+        w = self.w
+        try:
+            inset = int(str(w.cget('borderwidth'))) + int(str(w.cget('highlightthickness'))) + int(str(w.cget('pady')))
+        except Exception:
+            return 0
+        return max(0, inset - int(y))
+
+    def _full_height(self, x, y, h):
+        """重ねの画の高さ。欄の下の端で切れた行では、Tk の bbox は見えている分の高さしか返さず、その高さに合わせて絵文字を
+        小さく描いていた（見えている分が 4〜16px の間、点のような小さい絵文字か何も出ず、行が全部見えた時に急に出た・2026-12-03
+        取りまとめ 12:37Z「上下半分が欠けて見える」を調べて見つけた）。その時は行の本来の高さで描き、見えている分だけを見せる
+        （重ねの窓は欄の内側のまま・画の上の分を見せる）。CN_EMOJI_EDGE_CROP=0 で前の形・試験 tests_emoji_edge_crop_20261203"""
+        if os.environ.get('CN_EMOJI_EDGE_CROP') == '0':
+            return h
+        w = self.w
+        try:
+            inset = int(str(w.cget('borderwidth'))) + int(str(w.cget('highlightthickness'))) + int(str(w.cget('pady')))
+            if y + h < w.winfo_height() - inset - 1:
+                return h                    # 下の端に届いていない: 切れていない
+            # dlineinfo も見えている分の高さを返す: 行の本来の高さは次の表示行の上までの画素で数える
+            d = w.tk.splitlist(self._call('dlineinfo', '@%d,%d' % (x, y)))
+            if len(d) != 5:
+                return h
+            start = '@%d,%d display linestart' % (x, y)
+            n = str(self._call('count', '-ypixels', start, start + ' +1 display lines')).split()
+            line_h = int(n[0]) if n else 0
+            full = int(d[1]) + line_h - y
+            return full if h < full <= line_h else h
+        except Exception:
+            return h
+
+    def _clear_old(self, rects):
+        """動かした・外した重ねの前の場所を、重ねの窓が動いた後で欄に描き直させる（refresh の説明）。自分の手すき・見回りの回は
+        今すぐ（重ねの窓を動かしてから描く）、呼んだ側の命令の中ではすぐ後の時刻の予約で（CN_EMOJI_CLEAR_OLD_NOW=0 で前の形＝
+        手すきの仕事の後ろに並べる）。"""
+        if os.environ.get('CN_EMOJI_CLEAR_OLD') == '0' or self.stopped:
+            return
+        w = self.w
+
+        def expose():
+            try:
+                width, height = w.winfo_width(), w.winfo_height()
+                for x, y, rw, rh in rects:
+                    x0, y0 = max(0, int(x) - 2), max(0, int(y) - 2)
+                    x1, y1 = min(width, int(x + rw) + 2), min(height, int(y + rh) + 2)
+                    if x1 > x0 and y1 > y0:
+                        w.event_generate('<Expose>', x=x0, y=y0, width=x1 - x0, height=y1 - y0)
+            except Exception:
+                pass
+        if self._flush:
+            try:
+                w.update_idletasks()        # 重ねの窓を今の場所へ（place は手すきの時に動く）
+            except Exception:
+                pass
+            expose()
+            try:
+                w.update_idletasks()
+            except Exception:
+                pass
+        else:
+            # 呼んだ側の命令の中（動き出しの一歩など）: すぐ後の自分の回（時刻の予約）で、重ねの窓を動かしてから知らせて描かせる。
+            # 手すきの仕事の後ろに並べて知らせるだけだと、欄の描き直しは手すきの回まで待ち、手すきが後回しになる間（解析の最中・
+            # タッチの惰性の間）前の場所に 0.2〜0.45 秒残った（2026-12-03 取りまとめ 12:37Z・CN_EMOJI_CLEAR_OLD_NOW=0 で前の形・
+            # 試験 tests_emoji_first_step_20261203）
+            if os.environ.get('CN_EMOJI_CLEAR_OLD_NOW') == '0':
+                try:
+                    w.after_idle(expose)
+                except Exception:
+                    pass
+                return
+
+            def expose_now():
+                if self.stopped:
+                    return
+                try:
+                    w.update_idletasks()        # 重ねの窓を今の場所へ
+                except Exception:
+                    pass
+                expose()
+                try:
+                    w.update_idletasks()
+                except Exception:
+                    pass
+            try:
+                w.after(0, expose_now)
+            except Exception:
+                pass
 
     def _forward(self, event, seq):
         w = self.w

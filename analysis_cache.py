@@ -56,6 +56,7 @@
 import json
 import threading
 import os
+import time
 import zlib
 
 # エンジンの版。**補正の中身を変えたら必ず上げること。**
@@ -176,6 +177,17 @@ ENGINE_STAMP = '2026-10-24a'
 
 # 控えの形式の版。作りを変えたら上げる（古い控えは捨てられる）。
 CACHE_VERSION = 1
+# 控えを小さくした形の版（2026-11-30・CN_CACHE_SLIM・試験 tests_cache_slim_20261130）: 元の字と同じ補正後の字（c）を書かない・
+# 1行の診断（meta.diagnosis）はタブごとの表（'diag'）に1回だけ書いて番号で持つ。前の版のアプリは読まずに捨てる
+SLIM_CACHE_VERSION = 2
+
+
+def slim_on():
+    return os.environ.get('CN_CACHE_SLIM') != '0'
+
+
+def cache_version():
+    return SLIM_CACHE_VERSION if slim_on() else CACHE_VERSION
 
 # 控えに残す行数の上限（全タブ合計）。メモが極端に大きいときに
 # 控えのほうが重くならないようにする。
@@ -391,6 +403,18 @@ _ENGINE_SOURCES_UI = frozenset((
     'file_format', 'settings', 'pos_font', 'ime_watch', 'ime_events', 'quick_analysis', 'memory_usage',
     'cache_limits', 'usage_counts', 'ui_lang', 'ui_lang_en'))
 
+# 補正の答えに関わらないファイル（指紋に入れない・その先もたどらない）。挙動側の直しやタイピング検査の例文を書き換えるたびに、
+# 全部のタブの控えを捨てて全行を解き直していた（2026-11-29 16:06Z うにさん「処理を軽くできるところがないか検討して」）。
+# CN_ENGINE_STAMP_TRIM=0 で前の形。試験: tests_engine_stamp_trim_20261130
+_ENGINE_SOURCES_NOT_RESULTS = frozenset(('ime_burst', 'ime_intake_core', 'typing_pointer', 'quiet_errors', 'file_same',
+                                         'tsf_worker'))      # 子の窓のメッセージの受け渡し（答えに関わらない）
+_DATA_NOT_RESULTS = frozenset(('typing_check_samples.txt', 'typing_check_readings.json'))
+
+
+def _stamp_trim_on():
+    return os.environ.get('CN_ENGINE_STAMP_TRIM') != '0'
+
+
 _IMPORT_LINE = None
 _DATA_SUFFIXES = ('.gz', '.bin', '.pickle', '.json', '.txt', '.tsv')
 
@@ -451,10 +475,13 @@ def _engine_source_files(app_dir):
     todo += ['correction_entry', 'corrector', 'analysis_worker']
     data_names = [n for n in _ENGINE_SOURCES_LISTED if not n.endswith('.py')]
     data_names += sorted(n for n in bundled if n.endswith(_DATA_SUFFIXES))
+    trim = _stamp_trim_on()
+    if trim:
+        data_names = [n for n in data_names if n not in _DATA_NOT_RESULTS]
     seen = set()
     while todo:
         module = todo.pop()
-        if module in seen or module in _ENGINE_SOURCES_UI:
+        if module in seen or module in _ENGINE_SOURCES_UI or (trim and module in _ENGINE_SOURCES_NOT_RESULTS):
             continue
         seen.add(module)
         data = read(module + '.py')
@@ -522,7 +549,7 @@ def build_fingerprint(app_dir, app_version, input_method, recent_words,
     if recent_words:
         return None
     return {
-        'cache_version': CACHE_VERSION,
+        'cache_version': cache_version(),
         'engine': ENGINE_STAMP,
         'app_version': app_version,
         'engine_sources': _engine_source_stamp(app_dir),
@@ -552,7 +579,13 @@ def _kana_keep_stamp():
 
 # 48-WN: 正常/未完を取り違えないため、診断と停止理由も保存する。
 _RESULT_METADATA = ('analysis_status', 'stop_reason', 'diagnostic_cycle',
-                    'diagnostic_limit', 'diagnosis', 'search_reports', 'contextual_choices')
+                    'diagnostic_limit', 'diagnosis', 'search_reports', 'contextual_choices',
+                    # 表記ゆれの統一でその行が使った語（spelling_unify・2026-11-29）。起動し直した後の解き直しにもう一度渡す
+                    'tab_words_used',
+                    # どの段が直したか（details と同じ順・補正担当 batch766 stage_names・2026-11-29）
+                    'detail_stages',
+                    # 行の名詞（F5 の予測・自動候補が本体で形態素に掛けずに数える・row_nouns・2026-11-30）
+                    'row_nouns')
 
 
 def _pack(result):
@@ -582,6 +615,8 @@ def _pack(result):
 
     from copy import deepcopy
     packed['meta'] = {key: deepcopy(result[key]) for key in _RESULT_METADATA if key in result}
+    if slim_on() and packed['c'] == packed['o']:
+        del packed['c']             # 読む時は元の字（_unpack）
     if kept_answer(result):
         packed['x'] = 1
     # その行がタブ全体の語（文脈）のどの鍵を読んだか（analysis_context.Reads・2026-11-20）。11-08 から補正は行の中で
@@ -593,10 +628,10 @@ def _pack(result):
     return packed
 
 
-def _unpack(item):
-    """控えから1行ぶんの結果に戻す。"""
+def _unpack(item, diag=None):
+    """控えから1行ぶんの結果に戻す。diag: そのタブの診断の表（小さくした形・番号から元の診断に戻す）。"""
     original = item.get('o', '')
-    corrected = item.get('c', '')
+    corrected = item.get('c', original)
     result = {
         'original': original,
         'corrected': corrected,
@@ -617,6 +652,23 @@ def _unpack(item):
     if not isinstance(metadata, dict):
         raise ValueError('invalid analysis result metadata')
     result.update({key: deepcopy(metadata[key]) for key in _RESULT_METADATA if key in metadata})
+    ref = result.get('diagnosis')
+    if isinstance(ref, dict) and set(ref) == {'@'}:
+        try:
+            result['diagnosis'] = deepcopy(diag[int(ref['@'])])
+        except Exception:
+            raise ValueError('invalid analysis result diagnosis')
+    try:
+        import result_intern
+        result_intern.intern(result)        # 同じ中身の診断・探した記録は1つの物に（本体の私用メモリ・2026-12-01）
+    except Exception:
+        pass
+    if 'row_nouns' in result:
+        try:
+            import row_nouns
+            row_nouns.remember(result)      # 控えから戻した行の名詞も、本体で数えずに使う（2026-11-30）
+        except Exception:
+            pass
     evidence = item.get('ce')
     if isinstance(evidence, dict) and evidence.get('version') == 1:
         # restored_without_proof の見分け（_context_evidence の有無）を変えないよう、別の名前で持つ（app が文脈の
@@ -626,9 +678,48 @@ def _unpack(item):
     return result
 
 
-def _read_back(item):
+def _read_back(item, diag=None):
     """Says the row came from this file, and so has no record of what it used (tab_analysis.restored_without_proof)."""
-    return dict(_unpack(item), _from_file=True)
+    return dict(_unpack(item, diag), _from_file=True)
+
+
+def _with_diag(item, diag):
+    """小さくした形の行: 診断の番号を、そのタブの表の診断に戻した行（元の行は変えない）。番号の無い行はそのまま。"""
+    meta = item.get('meta') if isinstance(item, dict) else None
+    ref = meta.get('diagnosis') if isinstance(meta, dict) else None
+    if not (isinstance(ref, dict) and set(ref) == {'@'}):
+        return item
+    try:
+        value = diag[int(ref['@'])]
+    except Exception:
+        raise ValueError('invalid analysis result diagnosis')
+    return dict(item, meta=dict(meta, diagnosis=value))
+
+
+class _DiagTable:
+    """1つのタブの中の診断を1回だけ書く表（小さくした形）。pack(r) は _pack(r) の診断を番号に替える。"""
+
+    def __init__(self, pack):
+        self.rows = []
+        self._index = {}
+        self._pack = pack
+
+    def pack(self, result):
+        packed = self._pack(result)
+        meta = packed.get('meta') if isinstance(packed, dict) else None
+        if not slim_on() or not meta or 'diagnosis' not in meta:
+            return packed
+        value = meta['diagnosis']
+        try:
+            key = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        except Exception:
+            return packed
+        i = self._index.get(key)
+        if i is None:
+            i = self._index[key] = len(self.rows)
+            self.rows.append(value)
+        meta['diagnosis'] = {'@': i}
+        return packed
 
 
 def reusable_result(result):
@@ -705,6 +796,7 @@ def save(path, fingerprint, tabs, partial=None, generation=None, keep_texts=None
         except Exception:
             pass
         return False
+    yields = _save_yields()
     entries = []
     total = 0
     for text, results in (tabs or {}).items():
@@ -718,8 +810,12 @@ def save(path, fingerprint, tabs, partial=None, generation=None, keep_texts=None
         if total + len(lines) > MAX_CACHED_LINES:
             continue
         total += len(lines)
-        entries.append({'text': text, 'tab_has_kana': _tab_kana(text),
-                        'results': [_pack(r) for r in results]})
+        table = _DiagTable(_pack)
+        packed_rows = _encoded_list(results, table.pack) if yields else [table.pack(r) for r in results]
+        entry = {'text': text, 'tab_has_kana': _tab_kana(text), 'results': packed_rows}
+        if table.rows:
+            entry['diag'] = table.rows
+        entries.append(entry)
     done_texts = {e['text'] for e in entries}
     for text, results in (partial or {}).items():
         if not text or results is None or text in done_texts:
@@ -734,14 +830,19 @@ def save(path, fingerprint, tabs, partial=None, generation=None, keep_texts=None
         if total + len(lines) > MAX_CACHED_LINES:
             continue
         total += len(lines)
-        entries.append({'text': text, 'tab_has_kana': _tab_kana(text), 'partial': True,
-                        'results': [None if r is None else _pack(r) for r in kept]})
+        table = _DiagTable(_pack)
+        packed_rows = (_encoded_list(kept, lambda r: None if r is None else table.pack(r)) if yields
+                       else [None if r is None else table.pack(r) for r in kept])
+        entry = {'text': text, 'tab_has_kana': _tab_kana(text), 'partial': True, 'results': packed_rows}
+        if table.rows:
+            entry['diag'] = table.rows
+        entries.append(entry)
     # 本体のメモリの控え（12タブ）から落ちた、まだ開いているタブの控え（2026-11-15 うにさん: 戻ったタブを大きく
     # 解き直していた）。書き直す前のファイルに同じ指紋で在れば、そのまま残す（中身は前に書いた形のまま・照合は読む時に
     # load_all と同じ）。keep_texts＝いま開いているタブの本文の鍵。既定はオン（2026-11-15・既存の試験の3件を片付けてから）。CN_ANALYSIS_DISK_KEEP=0 で前の形
     if keep_texts and os.environ.get('CN_ANALYSIS_DISK_KEEP') != '0':
         have = {e['text'] for e in entries}
-        for entry in _entries_on_disk(path, fingerprint):
+        for entry in _entries_on_disk(path, fingerprint, use_memo=yields):
             text = entry.get('text')
             if not isinstance(text, str) or text in have or text not in keep_texts:
                 continue
@@ -765,21 +866,155 @@ def save(path, fingerprint, tabs, partial=None, generation=None, keep_texts=None
                 return False        # もっと新しい中身が、もう書かれている
             _SAVED_GENERATION[0] = generation
         try:
-            text = json.dumps(data, ensure_ascii=False)
+            if yields:
+                encoded = [_encode_entry(e) for e in entries]
+                text = _dumps_cache(fingerprint, encoded)
+            else:
+                text = json.dumps(data, ensure_ascii=False)
             import file_same
             if file_same.same(path, text):
+                if yields:
+                    _remember_written(path, fingerprint, entries, encoded)
                 return True
             tmp = path + '.tmp'
             with open(tmp, 'w', encoding='utf-8') as f:
                 f.write(text)
             os.replace(tmp, path)
+            if yields:
+                _remember_written(path, fingerprint, entries, encoded)
             return True
         except Exception:
+            _DISK_MEMO.pop(os.path.abspath(path), None)
             return False
 
 
-def _entries_on_disk(path, fingerprint):
+def _save_yields():
+    """控えの書き出しを、本体の糸を長く待たせない形でするか（2026-11-29・CN_ANALYSIS_SAVE_YIELD=0 で前の形）。
+
+    11-29 03時台のうにさんの記録（字なし）: 30秒ごと（裏で書き出す見回りの間合い）に本体が 0.4〜1.0秒止まり、その間の本体の
+    糸の CPU は 0（裏の糸が GIL を持ったまま）。json.dumps（控え全体・数MB）と前のファイルの json.load は、どちらも1回の C の
+    呼び出しで終わるまで GIL を離さない。書き出す字は変えずに、小分けに作って合間に手放し、自分が書いたファイルは読み直さない。
+    試験: tests_cache_save_yields_20261129"""
+    return os.environ.get('CN_ANALYSIS_SAVE_YIELD') != '0'
+
+
+_YIELD_EVERY = 200      # この数の欄を作るごとに GIL を手放す（1行ぶんの結果1つで数十µs）
+# 手放すのは本当に寝る 1ms。time.sleep(0) はすぐ取り戻すので、待っている本体の糸の「5ms で譲らせる」が毎回初めからになり、
+# かえって本体が 0.2〜0.5秒待たされた（11-29 この PC：手放さない 最長50ms・sleep(0) 195〜501ms・sleep(0.001) 17ms）
+_YIELD_S = 0.001
+_YIELD_DEPTH = 4        # 控え → tabs → 1タブ → results → 1行ぶん（ここから下は json.dumps 1回）
+
+
+class _Encoded(str):
+    """もう JSON の字にした値（_dumps_yielding はそのまま並べる）。"""
+
+
+def _pack_or_none(result):
+    return None if result is None else _pack(result)
+
+
+def _encoded_list(items, pack):
+    """[pack(x) for x in items] の JSON の字。1行ずつ詰めて字にし、詰めた形はすぐ捨てる（全部を詰めた
+    数十万の小さな表を作って持ち、最後にまとめて捨てると、捨てる間も GIL を離さなかった・11-29 写しで最後に 0.72秒。
+    書き出し全体も 2.1秒 → 0.45秒）。"""
+    parts = []
+    for i, item in enumerate(items):
+        parts.append(json.dumps(pack(item), ensure_ascii=False))
+        if i % _YIELD_EVERY == _YIELD_EVERY - 1:
+            time.sleep(_YIELD_S)
+    return _Encoded('[' + ', '.join(parts) + ']')
+
+
+def _dumps_yielding(obj):
+    """json.dumps(obj, ensure_ascii=False) と1字も違わない字を、小分けに作る。合間に少し寝て GIL を手放す。"""
+    parts = []
+    count = [0]
+
+    def leaf(value):
+        parts.append(json.dumps(value, ensure_ascii=False))
+        count[0] += 1
+        if count[0] % _YIELD_EVERY == 0:
+            time.sleep(_YIELD_S)
+
+    def walk(value, depth):
+        if isinstance(value, _Encoded):
+            parts.append(str.__str__(value))
+        elif depth >= _YIELD_DEPTH or not value:
+            leaf(value)
+        elif isinstance(value, dict):
+            if not all(isinstance(key, str) for key in value):
+                leaf(value)         # 字でない鍵は json.dumps の決まりで字にする（そのまま任せる）
+                return
+            parts.append('{')
+            for i, (key, item) in enumerate(value.items()):
+                parts.append(', ' if i else '')
+                parts.append(json.dumps(key, ensure_ascii=False))
+                parts.append(': ')
+                walk(item, depth + 1)
+            parts.append('}')
+        elif isinstance(value, (list, tuple)):
+            parts.append('[')
+            for i, item in enumerate(value):
+                if i:
+                    parts.append(', ')
+                walk(item, depth + 1)
+            parts.append(']')
+        else:
+            leaf(value)
+    walk(obj, 0)
+    return ''.join(parts)
+
+
+class _WrittenEntry(dict):
+    """自分が書いたファイルの1タブの欄。中身は書いた字のまま（.json）で持ち、dict としては鍵 text だけを見せる
+    （_entries_on_disk を使う所は text しか読まない）。書く時は .json をそのまま並べる。"""
+    __slots__ = ('json',)
+
+    def __init__(self, text, encoded):
+        dict.__init__(self, text=text)
+        self.json = encoded
+
+
+def _encode_entry(entry):
+    return entry.json if isinstance(entry, _WrittenEntry) else _dumps_yielding(entry)
+
+
+def _dumps_cache(fingerprint, encoded_entries):
+    """json.dumps({'fingerprint': fingerprint, 'tabs': entries}, ensure_ascii=False) と同じ字（欄は作った字で渡す）。"""
+    return '{"fingerprint": %s, "tabs": [%s]}' % (_dumps_yielding(fingerprint), ', '.join(encoded_entries))
+
+
+# 自分が最後に書いた控えのファイル: {絶対パス: ((時刻, 大きさ), 指紋の JSON, [_WrittenEntry])}。ファイルが書いた時の
+# ままなら、読み直さずにこれを使う（_entries_on_disk・CN_ANALYSIS_SAVE_YIELD）。持つのは書いた字だけ（ファイルと同じ大きさ）
+_DISK_MEMO = {}
+
+
+def _stat_key(path):
+    st = os.stat(path)
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _remember_written(path, fingerprint, entries, encoded):
+    key = os.path.abspath(path)
+    try:
+        kept = [_WrittenEntry(e.get('text'), j) for e, j in zip(entries, encoded)]
+        _DISK_MEMO[key] = (_stat_key(path), json.dumps(fingerprint, ensure_ascii=False), kept)
+    except Exception:
+        _DISK_MEMO.pop(key, None)
+
+
+def _entries_on_disk(path, fingerprint, use_memo=False):
     """ファイルに書いてある控えの欄（同じ指紋の時だけ・形は書いたまま）。"""
+    if use_memo:
+        memo = _DISK_MEMO.get(os.path.abspath(path))
+        try:
+            if memo is not None and memo[0] == _stat_key(path):
+                # 照合は読んだ時と同じ（ファイルの指紋＝書いた指紋を JSON で読み戻したもの）
+                if json.loads(memo[1]) != fingerprint:
+                    return []
+                return [e for e in memo[2] if isinstance(e, dict)]
+        except Exception:
+            pass
     try:
         with open(path, encoding='utf-8') as f:
             data = json.load(f)
@@ -827,7 +1062,8 @@ def load_all(path, fingerprint):
         if entry.get('partial'):
             try:
                 text = entry['text']
-                results = [None if x is None else _read_back(x) for x in entry['results']]
+                diag = entry.get('diag')
+                results = [None if x is None else _read_back(_with_diag(x, diag)) for x in entry['results']]
             except Exception:
                 continue
             lines = text.split('\n')
@@ -840,7 +1076,8 @@ def load_all(path, fingerprint):
             continue
         try:
             text = entry['text']
-            results = [_read_back(x) for x in entry['results']]
+            diag = entry.get('diag')
+            results = [_read_back(_with_diag(x, diag)) for x in entry['results']]
         except Exception:
             continue
         if any(not reusable_result(r) for r in results):

@@ -63,3 +63,30 @@ def learn(store, text, tokens):
         return janome_import.learn_from_text(store, text)
     finally:
         janome_import.Tokenizer = real
+
+
+# 子で解析した語を本体へ渡す形（2026-11-30・自動学習の解析を見ているタブの子に頼む・analysis_async.learn_*・CN_LEARN_IN_CHILD）。
+# learn_from_text が読むのは surface・part_of_speech・base_form・infl_form・reading だけ
+_FIELDS = ('surface', 'part_of_speech', 'base_form', 'infl_form', 'reading')
+
+
+def pack(tokens):
+    """janome の語の並び → 子から渡せる (表記, 品詞, 基本形, 活用形, 読み) の並び。解析できなければ None。"""
+    if tokens is None:
+        return None
+    return [tuple(str(getattr(t, name, '') or '') for name in _FIELDS) for t in tokens]
+
+
+class _Token:
+    __slots__ = _FIELDS
+
+    def __init__(self, row):
+        for name, value in zip(_FIELDS, row):
+            setattr(self, name, value)
+
+
+def unpack(rows):
+    """pack の逆（learn に渡せる語の並び）。None は None。"""
+    if rows is None:
+        return None
+    return [_Token(row) for row in rows]

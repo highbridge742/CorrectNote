@@ -84,7 +84,14 @@ def result_compatible(app,result,previous,current=None):
         return False
     if previous[-1][1]==current[-1][1]:return True
     reads=result.get('_ime_evidence')
-    if reads is None:return False
+    if reads is None:
+        # 控えから戻した行（使った読みの記録が無い）: 覚えた表記を含まなければ今の答えのまま（2026-11-27 うにさん
+        # 「不自然な解析をしている」・決まり A11・ime_learned・CN_RESTORED_IME_SURFACES=0 で前の形＝全部解き直す）
+        try:
+            import ime_learned
+            return ime_learned.restored_row_unaffected(app,result,previous,current)
+        except Exception:
+            return False
     ime=getattr(app,'ime_readings',None)
     return all(tuple(ime.readings_for(surface) if ime is not None else ())==values
                for surface,values in reads)
@@ -291,6 +298,10 @@ def _fast_path_cost():
     if os.environ.get('CN_FAST_PATH_COST')=='0':return False
     try:
         import morphology,path_cost_fast
+        if getattr(morphology.path_cost,'_lazy_fast',False):
+            # 本体の「初めて使う時に差し替える」口（app・CN_FAST_COST_LAZY）は外してから差し替える（子は app を読み込むと
+            # その口も入る。口を元の path_cost と見て包むと、長い行で口と速い版が呼び合う）
+            morphology.path_cost=morphology.path_cost.__wrapped__
         if not path_cost_fast.install(morphology):return False
         import sys
         natural=sys.modules.get('naturalness')
@@ -299,6 +310,16 @@ def _fast_path_cost():
         return True
     except Exception:
         return False
+
+
+def apply_romaji_profile(task):
+    """頼みに載ったローマ字の読み方の型を、この糸で使う（2026-11-27・romaji_ime・CN_ROMAJI_IME_TO_CHILD）。子は IME に
+    尋ねない。載っていなければ前の形（既定の型）。"""
+    try:
+        import romaji_ime
+        romaji_ime.use_child_profile(task.get('romaji_profile') if romaji_ime.to_child_on() else None)
+    except Exception:
+        pass
 
 
 class Runtime:
@@ -690,6 +711,7 @@ class Runtime:
         return dict(record=record)
 
     def execute(self,task):
+        apply_romaji_profile(task)
         kind=task['kind']
         if kind=='quick':return self.quick(task)
         if kind=='quick_prepare':
@@ -709,6 +731,8 @@ class Runtime:
             return collect_import_entries()
         if kind=='english_relearn':
             return self._english_relearn(task)
+        if kind=='learn_tokens':
+            return _learn_tokens_task(task)
         if kind in ('warmup','prepare'):
             # The cache limits it sets on morphology: before this child's first tokens, not after them (the
             # limit only drops one entry per new one, so a cache already past it would stay that size)
@@ -862,6 +886,10 @@ class Runtime:
         if kind=='line':
             from correction_entry import correct_line
             from analysis_context import Reads
+            # 表記ゆれの統一の語を、本体が付けた上下の行から作る（本体は形態素に掛けない・2026-11-30 row_nouns）
+            if task.get('tab_words_rows') is not None:
+                import row_nouns as _row_nouns
+                task=_unify_rows(task,lambda text:_row_nouns.child_items(text,self.index))
             tracked=Reads(context)
             keyboard_layout.apply_spec(task.get('keyboard'))   # 配列・形（48-KB）
             self._ime_queries={}
@@ -875,6 +903,7 @@ class Runtime:
                     extra['previous_line']=task['previous_line']
                 if task.get('defer_heavy') and _takes_defer_heavy(correct_line):
                     extra['defer_heavy']=True
+                extra.update(_unify_extra(correct_line,task))     # 表記ゆれの統一の語（spelling_unify・2026-11-29）
                 _early_begin(task['line'])
                 extra.update(_early_hook(correct_line))
                 result=correct_line(task['line'],self.store,context_vocab=tracked,
@@ -890,12 +919,15 @@ class Runtime:
                 # 「行と答えが合わない」としてタブを済みにせず、裏の解析が同じタブを何度もやり直して、ほかのタブへ進まなかった）。
                 # 位置（original_spans など）は包みが行の位置へ直してある。CN_ORIGINAL_GUARD=0 で前の形
                 result=keep_line_original(result,task['line'])
+                if extra.get('tab_words'):
+                    result=_with_used_words(result,task,self.tokenize)
                 if isinstance(result,dict) and result.get('deferred_stages'):
                     # Not final, redone when the typing stops: nothing may keep it across a model change
                     result=dict(result);result.pop('used_keys',None)
                 if tab_kana is not None and isinstance(result,dict):
                     # which tab state made this row: the app redoes it when the tab gains or loses its kana
                     result=dict(result,_tab_has_kana=tab_kana)
+                result=_with_row_nouns(result,task['line'],self.index)
                 ime_evidence=tuple(sorted(self._ime_queries.items()))
             finally:
                 self._ime_queries=None
@@ -953,6 +985,90 @@ def _takes_previous_line(function):
         except (TypeError,ValueError):
             _TAKES_PREVIOUS[function]=False
     return _TAKES_PREVIOUS[function]
+
+
+_TAKES_UNIFY={}
+
+
+def _takes_tab_words(function):
+    """Whether correct_line has the tab_words parameter (表記ゆれの統一・補正の側 notation_unify・2026-11-29)."""
+    if function not in _TAKES_UNIFY:
+        try:
+            import inspect
+            _TAKES_UNIFY[function]='tab_words' in inspect.signature(function).parameters
+        except (TypeError,ValueError):
+            _TAKES_UNIFY[function]=False
+    return _TAKES_UNIFY[function]
+
+
+def _learn_tokens_task(task):
+    """自動学習の解析（learning_tokens.tokenize と同じ janome の解析）を子で。語ごとの (表記, 品詞, 基本形, 活用形, 読み)。
+    本体は janome を読まない（2026-11-30 うにさん「作り替える」・analysis_async.learn_*）。"""
+    import learning_tokens
+    return learning_tokens.pack(learning_tokens.tokenize(task.get('text') or '')) or []   # None は「まだ」と見分けられないので空で
+
+
+def _unify_rows(task,items_of):
+    """tab_words_rows（打った行の上下の行と、その中の位置）から tab_words を作る（spelling_unify.words_from_rows・本体の前の形と
+    同じ数え方）。tab_words_rows の無い頼みはそのまま。"""
+    got=task.get('tab_words_rows')
+    if got is None:return task
+    task=dict(task);task.pop('tab_words_rows',None)
+    try:
+        import spelling_unify
+        rows,k=got
+        words=tuple((s,r) for s,r,_c in spelling_unify.words_from_rows(tuple(rows),int(k),items_of))
+    except Exception:
+        words=()
+    if words:task['tab_words']=words
+    else:task.pop('tab_words',None)
+    return task
+
+
+def _with_row_nouns(result,line,index):
+    """答えに行の名詞を付ける（F5 の予測・自動候補が本体で形態素に掛けずに数える・row_nouns・CN_ROW_NOUNS_CHILD）。"""
+    if not isinstance(result,dict):return result
+    try:
+        import row_nouns
+        if not row_nouns.enabled():return result
+        return dict(result,**{row_nouns.KEY:row_nouns.child_items(line,index)})
+    except Exception:
+        return result
+
+
+def _unify_extra(function,task):
+    """The words used around a typed row (spelling_unify), passed only when correct_line takes them."""
+    words=task.get('tab_words')
+    if not words or not _takes_tab_words(function):
+        return {}
+    return dict(tab_words=tuple((str(s),str(r)) for s,r in words))
+
+
+def _row_reading(tokenize,line):
+    """その行の読み（平仮名）。読みの無い語は表記のまま。"""
+    out=[]
+    for t in tokenize(line) or ():
+        if isinstance(t,tuple):
+            # このエンジンのトークナイザ（corrector.make_tokenizer）: (表記, 品詞, 読み, 開始, 終了, 読みが確定か)
+            surface,r=(t[0] if t else ''),(t[2] if len(t)>2 else '')
+        else:
+            surface=getattr(t,'surface','') or ''
+            r=getattr(t,'reading','') if getattr(t,'has_reading',True) else ''
+        out.append(r or surface or '')
+    return ''.join(''.join(chr(ord(c)-0x60) if 'ァ'<=c<='ヶ' else c for c in part) for part in out)
+
+
+def _with_used_words(result,task,tokenize):
+    """渡した語のうち、その行に関わる語（行の読みに読みが出る語）を答えに残す（spelling_unify.USED_KEY・解析の控えに残る）。"""
+    words=task.get('tab_words')
+    if not words or not isinstance(result,dict):
+        return result
+    try:
+        import spelling_unify
+        used=spelling_unify.relevant(words,_row_reading(tokenize,task['line']))
+    except Exception:
+        return result
+    return dict(result,**{spelling_unify.USED_KEY:used}) if used else result
 
 
 def _takes_defer_heavy(function):

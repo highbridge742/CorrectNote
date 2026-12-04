@@ -188,6 +188,23 @@ ITEMS = (
          '名詞＋格助詞＋サ変の名詞（する）の組の表（Tatoeba の例文から数えた）が引けず、かなで打った漢語のサ変動詞を'
          '漢字にする補正が細る',
          False),
+    # 大きな語の表の圧縮データ（2026-11-28・word_tables。読み込み口の .py が読む。作り方は
+    # tools_local/word_tables_20261128/README.md）
+    Item('seed_english.tables.gz', 'word_tables',
+         '英単語の名簿（直し先・触らない語）が読めず、補正が起動できない（前の .py があればそちらを読む）',
+         True),
+    Item('ngram_yomi.tables.gz', 'word_tables',
+         '読みの3字の数えの表が読めず、補正が起動できない（前の .py があればそちらを読む）',
+         True),
+    Item('ngram_ja.tables.gz', 'word_tables',
+         '字の3字の数えの表が読めず、補正が起動できない（前の .py があればそちらを読む）',
+         True),
+    Item('seed_english_names.tables.gz', 'word_tables',
+         '英語の固有名詞・短い語の名簿が読めず、補正が起動できない（前の .py があればそちらを読む）',
+         True),
+    Item('seed_katakana.tables.gz', 'word_tables',
+         '外来語の名簿が読めず、補正が起動できない（前の .py があればそちらを読む）',
+         True),
     Item('NOTICE_sudachi.txt', None,
          'SudachiDict（Apache-2.0）の表示が配布物から落ちる',
          False),
@@ -201,7 +218,32 @@ ITEMS = (
     Item('correctnote.png', None,
          '`iconphoto` の逃げ道が無くなる（`.ico` が使えない環境で羽根に戻る）',
          True),
+    # デバッグメニューのタイピング検査のお手本（typing_check.py・2026-11-24）
+    Item('typing_check_samples.txt', None,
+         'デバッグメニューのタイピング検査にお手本の文が出ない',
+         False),
+    # タイピング検査のお手本の語の別の読み（tools_local\make_typing_check_readings.py で作る・2026-11-25）
+    Item('typing_check_readings.json', None,
+         'タイピング検査で、別の読み（今年=こんねん など）で打った文が変換の不一致にならず不一致になる',
+         False),
 )
+
+# タイピング検査のキャラの絵（2026-12-04 16:48Z うにさん「直す」・R-20261205-01）。EXE は1つのファイルで配るので、
+# EXE の中の typing_check_art へ入れる（name に '/' があれば、その前のフォルダへ置く。collect を見る）。
+# CN_BUNDLE_TYPING_ART=0 で前の形（入れない）
+TYPING_ART = tuple(
+    Item('typing_check_art/chara_%s.png' % _face, None,
+         'EXE のタイピング検査でキャラの絵（%s）が出ない（EXE の隣に typing_check_art を置けば出る）' % _face,
+         False)
+    for _face in ('normal', 'surprised', 'please', 'start', 'waiting', 'bind'))
+if os.environ.get('CN_BUNDLE_TYPING_ART') != '0':
+    ITEMS = ITEMS + TYPING_ART
+
+
+def dest_folder(name):
+    """EXE の中で置くフォルダ（PyInstaller の datas の2つ目）。'/' の無い名前は '.'（sys._MEIPASS 直下）。"""
+    folder = name.rpartition('/')[0]
+    return folder.replace('/', os.sep) if folder else '.'
 
 # 使う側が name だけ欲しいとき
 NAMES = tuple(i.name for i in ITEMS)
@@ -233,7 +275,7 @@ def collect(here, label):
     for item in ITEMS:
         path = os.path.join(here, item.name)
         if os.path.exists(path):
-            datas.append((path, '.'))
+            datas.append((path, dest_folder(item.name)))
             size = os.path.getsize(path)
             lines.append(f'[OK] {item.name}  ({size:,} バイト)')
         elif item.required:

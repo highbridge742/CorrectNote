@@ -252,7 +252,9 @@ def wago_kana_respell(line, fixed):
     new = fixed
     for tag, i1, i2, j1, j2 in sorted(difflib.SequenceMatcher(None, line, fixed, autojunk=False).get_opcodes(),
                                       key=lambda o: o[3], reverse=True):
-        if tag != 'replace' or not _is_hira(line[i1:i2]) or not any(_kanji(c) for c in fixed[j1:j2]):
+        if tag != 'replace' or not any(_kanji(c) for c in fixed[j1:j2]):
+            continue
+        if not _is_hira(line[i1:i2]) and not _typed_kana_head(line[i1:i2], fixed[j1:j2]):
             continue
         cover = [t for t in toks if t.end > j1 and t.start < j2]
         if not cover:
@@ -261,9 +263,11 @@ def wago_kana_respell(line, fixed):
         if line[i1 - (j1 - s):i1] != fixed[s:j1] or line[i2:i2 + (e - j2)] != fixed[j2:e]:
             continue
         a, b = i1 - (j1 - s), i2 + (e - j2)
-        if a < 0 or not _is_hira(line[a:b]):
+        if a < 0:
             continue
         rd = _reading(fixed[s:e])
+        if not _is_hira(line[a:b]) and not (rd and _typed_kana_head(line[a:b], fixed[s:e], rd)):
+            continue
         if not rd or rd == line[a:b]:
             continue          # 読みを替えない漢字化は repair_line の受け持ち
         try:
@@ -279,6 +283,23 @@ def wago_kana_respell(line, fixed):
             continue
         new = new[:s] + rd + new[e:]
     return new
+
+
+def _typed_kana_head(src, fixed, rd=None):
+    """直した所の元（くだ対）が、かなで打った頭（くだ）＋打ち違いが変換された漢字の尻（対）で、頭が直した語の読み
+    （ください）の頭と同じか。かなで打っていた語なので、和語ならかなで書く（2026-11-25 うに タイピング検査:
+    待ってくだ対 → 下さい の形）。CN_RESPELL_WAGO_KANA_HEAD=0 で前のまま"""
+    import os
+    if os.environ.get('CN_RESPELL_WAGO_KANA_HEAD') == '0':
+        return False
+    k = 0
+    while k < len(src) and _is_hira(src[k]):
+        k += 1
+    if k < 2 or k == len(src) or not all(_kanji(c) for c in src[k:]):
+        return False
+    if rd is None:
+        rd = _reading(fixed)
+    return bool(rd) and rd.startswith(src[:k])
 
 
 def _in_kango_compound(fixed, line, item, back, kept=()):

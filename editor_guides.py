@@ -1,4 +1,5 @@
 """Per-tab logical-row rulers and transient cursor navigation guides."""
+from quiet_errors import note as _quiet   # 黙って捨てるエラーを数える（第3章の5・CN_QUIET_ERRORS）
 import os
 import tkinter as tk
 
@@ -13,6 +14,16 @@ FLASH_MS=180
 # CN_CARET_FLASH_LIGHT=0 で前の形
 FLASH_COLOR_LIGHT='#b13a0a'
 FLASH_WIDTH_LIGHT=3
+# 2026-11-24 うにさん「ライトモードのカーソル移動強調表示の色がわかりづらい。標準の黒の色に近すぎる」: 地の明るい欄の強調は
+# 青（#1A73E8・白地とのコントラスト比 約4.5、黒いカーソルとは色相で見分けられる）。CN_CARET_FLASH_BLUE=0 で前の濃いオレンジ
+FLASH_COLOR_LIGHT_BLUE='#1A73E8'
+# 2026-11-26 06:48Z うにさん「ライトモードの時の入力カーソル強調は、オレンジ系にする。以前のオレンジは白に近かったので、
+# やや黒寄りにする。」: 地の明るい欄の強調は暗めのオレンジ（#c8661e・白地とのコントラスト比 約3.9。前のオレンジ #ee963e は
+# 約2.3。黒いカーソルとは約5.4で見分けられる）。CN_CARET_FLASH_ORANGE=0 で前の形（青）
+FLASH_COLOR_LIGHT_ORANGE='#c8661e'
+# 同じ日「カーソルの強調表示で移動時にサイズを3にして戻すのは、ダークモードにも入れる」: 地の暗い欄でも強調の間だけ幅を3に
+# して戻す（色は今までどおり #ee963e）。CN_CARET_FLASH_WIDE_DARK=0 で前の形（ダークは幅を変えない）
+FLASH_WIDTH_DARK=3
 
 
 def _luminance(widget,color):
@@ -32,10 +43,16 @@ def flash_style(pane):
     if os.environ.get('CN_CARET_FLASH_LIGHT')=='0':return FLASH_COLOR,None
     try:light=_luminance(pane,pane.cget('background'))>=0.5
     except (tk.TclError,ValueError):light=False
-    if not light:return FLASH_COLOR,None
+    if not light:
+        if os.environ.get('CN_CARET_FLASH_WIDE_DARK')=='0':return FLASH_COLOR,None
+        try:width=max(int(pane.cget('insertwidth')),FLASH_WIDTH_DARK)
+        except (tk.TclError,ValueError):width=FLASH_WIDTH_DARK
+        return FLASH_COLOR,width
     try:width=max(int(pane.cget('insertwidth')),FLASH_WIDTH_LIGHT)
     except (tk.TclError,ValueError):width=FLASH_WIDTH_LIGHT
-    return FLASH_COLOR_LIGHT,width
+    if os.environ.get('CN_CARET_FLASH_ORANGE')!='0':return FLASH_COLOR_LIGHT_ORANGE,width
+    color=FLASH_COLOR_LIGHT if os.environ.get('CN_CARET_FLASH_BLUE')=='0' else FLASH_COLOR_LIGHT_BLUE
+    return color,width
 # ルーラーの線の太さ（px）。2026-11-20 うにさん「ルーラーが見えにくい。目次と本文の境目の線は見えやすい…今の太さと
 # 境目の線の太さの中間にする」: 色は境目の線と同じ RULE で、違いは太さだけ（ルーラー 1px・境目の線 約3px）。中間の 2px。
 # デバッグのパラメータ（debug_menu の ruler_width）。CN_RULER_THIN=1 で前の 1px
@@ -301,6 +318,9 @@ class EditorGuides:
                     key=(pane,row);line=self.lines.get(key)
                     if line is None:
                         line=self.lines[key]=tk.Frame(pane,height=1,bd=0,takefocus=False)
+                        try:      # 指を置いても下の本文の欄のなぞり・タップに（CN_TOUCH_SCROLL_OVERLAY）
+                            import paper_window;paper_window.touch_overlay(line,pane)
+                        except Exception:_quiet('editor_guides.EditorGuides.draw#1')
                         for seq in ('<ButtonPress-1>','<B1-Motion>','<ButtonRelease-1>',
                                     '<ButtonPress-3>','<B3-Motion>','<ButtonRelease-3>','<MouseWheel>'):
                             line.bind(seq,lambda e,s=seq,w=pane:self._forward(e,s,w))

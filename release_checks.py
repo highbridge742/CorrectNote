@@ -90,6 +90,8 @@ def main():
         'tests_gui_background_cancellation',
         'tests_ci_runner',
         'tests_exe_verification',
+        # 補正の外の段が EXE と解析の控えの指紋から抜けない（2026-12-03・R-20261203-07）
+        'tests_stage_bundle_20261203.StageBundleTests',
         'tests_toolbar_wordbook',
         'tests_word_book_native',
         'tests_word_book_caption',
@@ -98,6 +100,9 @@ def main():
         'tests_ime_emoji',
         'tests_emoji_color',
         'tests_emoji_room_20261017',
+        # ローマ字の基本の入力（xtu・ltsu・n'・vu・BackSpace・IME と同じ決まり）を公開に必須の検査に（2026-11-26・AI分析 11-25 版 第3章の5）
+        'tests_romaji_table_20261126',
+        'tests_input_record_20261125',
         'tests_navigation_margins',
         'tests_quick_return',
         'tests_bulk_insert',

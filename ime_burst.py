@@ -52,6 +52,14 @@ class Watch:
 
     @property
     def arriving(self):
+        try:
+            import ime_intake_core
+            core = ime_intake_core.enabled()
+        except Exception:
+            core = False
+        if core:        # 決め方は ime_intake_core.arriving（2026-11-29・CN_IME_INTAKE_CORE=0 で下の前の書き方）
+            self._arriving = ime_intake_core.arriving(self._arriving, self._at, time.monotonic(), MAX_AGE_S)
+            return self._arriving
         if self._arriving and time.monotonic() - self._at > MAX_AGE_S:
             self._arriving = None
         return self._arriving

@@ -148,3 +148,13 @@ cn_*.cache.pickle.*
 vocabulary_personal.json
 usage_counts.json
 respell_rank_stats.json
+# タイピング検査の記録（typing_check.py・補正の担当が使う内部の記録。公開しない・2026-11-24）
+typing_check/
+# 開発の PC だけで固まりの記録を取る印（freeze_log.py・2026-11-24）
+freeze_log.enable
+# 変換中の字をアプリが描く（ime_self_draw）を開発版で入れる印（2026-11-25）
+ime_self_draw.enable
+# 読めなかった設定・セッション・単語帳を残した写し（json_keep・個人のファイル・2026-11-25）
+*.broken-*.json
+quiet_errors.enable
+quiet_errors.log

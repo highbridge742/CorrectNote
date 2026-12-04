@@ -263,7 +263,7 @@ _SHIFT_KANA = _JIS_SHIFT_KANA
 _LAYER_OF = {c: 'S' for c in _JIS_SHIFT_KANA}
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=_cache_size(65536))   # 字の組の表に上限（挙動関連担当の測り 11-30）
 def intrusion_key_distance(pressed, neighbor):
     """Distance to a source character's key or its required Shift modifier.
 
@@ -564,7 +564,7 @@ def same_finger_vertical(p1, p2):
             and physical_intrusion_keys_adjacent(p1, p2))
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=_cache_size(65536))   # 字の組の表に上限（挙動関連担当の測り 11-30）
 def _base_distance(c1, c2):
     """Substitution distance: same row, or the same finger one row up/down."""
     p1,p2=KANA_POSITIONS.get(c1),KANA_POSITIONS.get(c2)
@@ -575,7 +575,7 @@ def _base_distance(c1, c2):
     return _intrusion_base_distance(c1,c2)
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=_cache_size(65536))   # 字の組の表に上限（挙動関連担当の測り 11-30）
 def _intrusion_base_distance(c1, c2):
     """
     清音同士のキー距離。
@@ -627,7 +627,7 @@ def _intrusion_base_distance(c1, c2):
     return FAR
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=_cache_size(65536))   # 字の組の表に上限（挙動関連担当の測り 11-30）
 def kana_key_distance(c1, c2, *, intrusion=False):
     """
     2つのかな文字の「押し間違えやすさ」を距離で返す。

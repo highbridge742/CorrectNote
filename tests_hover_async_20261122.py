@@ -68,16 +68,32 @@ class AsyncAsk(unittest.TestCase):
             self.assertEqual(len(worker.submitted), 1)                               # 同じ頼みを出し直さない
 
     def test_give_up_without_child_or_with_other_state(self):
+        # 前の形（CN_HOVER_WAKE=0）: あきらめる。12-01 13:53Z うにさん「オンマウスで単語の候補が出にくくなった」から、既定は
+        # 子を待たない頼みで起こして見直す（tests_hover_wake_20261201）。どちらも本体では作らない
+        with mock.patch.dict(os.environ, {'CN_HOVER_WAKE': '0'}):
+            worker = FakeWorker()
+            app = fake_app(worker)
+            ask = AC._hover_ask(app)
+            with mock.patch.object(analysis_async, 'state_key', lambda a: 'other'):
+                with self.assertRaises(AC._GiveUp):
+                    ask(app, dict(kind='synonyms', text='会議'))                      # 本体で作らない
+            app._correction_worker = None
+            with mock.patch.object(analysis_async, 'state_key', lambda a: 'S'):
+                with self.assertRaises(AC._GiveUp):
+                    ask(app, dict(kind='synonyms', text='会議'))
+
+    def test_other_state_wakes_without_building_in_main(self):
         worker = FakeWorker()
         app = fake_app(worker)
         ask = AC._hover_ask(app)
-        with mock.patch.object(analysis_async, 'state_key', lambda a: 'other'):
-            with self.assertRaises(AC._GiveUp):
-                ask(app, dict(kind='synonyms', text='会議'))                          # 本体で作らない
-        app._correction_worker = None
-        with mock.patch.object(analysis_async, 'state_key', lambda a: 'S'):
-            with self.assertRaises(AC._GiveUp):
-                ask(app, dict(kind='synonyms', text='会議'))
+        woke = []
+        with mock.patch.dict(os.environ, {'CN_HOVER_WAKE': ''}), \
+                mock.patch.object(analysis_async, 'state_key', lambda a: 'other'), \
+                mock.patch.object(AC, '_wake_child', lambda a: woke.append(1) or True):
+            with self.assertRaises(AC._Busy):
+                ask(app, dict(kind='synonyms', text='会議'))                          # 起こして見直す（本体で作らない）
+        self.assertEqual(woke, [1])
+        self.assertEqual(len(worker.submitted), 0)                                   # 一覧の中身はまだ頼まない
 
     def test_deferred_passes_through_except_exception(self):
         # 類語の段などの try/except Exception では飲み込まれない（BaseException）

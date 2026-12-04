@@ -93,6 +93,9 @@ def child():
      a._adjust_quick_size(text);settle()
      assert abs(win.winfo_x()-650)<=2 and abs(win.winfo_y()-330)<=2,win.geometry()
      text.delete('1.0','end');a._adjust_quick_size(text);settle()
+     # 2026-10-15 うにさんの決まり: 開いているが前に無い簡易入力は最小化せず前に出す。見えない机では窓が前にならないので、
+     # ここは「前に出ている」形として見る（2026-11-26）
+     a._quick_window_is_active=lambda w:True
      a._open_quick_capture();settle();assert win.state()=='iconic'
      pointer[0]=(1300,400)
      a._open_quick_capture();settle()

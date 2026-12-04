@@ -608,6 +608,12 @@ class ClipNouns(unittest.TestCase):
     def put(self, text, row):
         self.w.insert('1.0', text)
         self.w.mark_set('insert', '%d.end' % row)
+        # 2026-11-30 うにさん 23:45Z カード「作り替える」（本体が形態素の表を読まない形）: 周りの行の名詞は解析の子の答えに付いて
+        # 届く（row_nouns・tests_row_nouns_child_20261130）。ここでは各行の答えが届いた後の形を作る（数え方は前と同じ関数）
+        import row_nouns
+        row_nouns.forget()
+        for line in text.split(chr(10)):
+            row_nouns.remember(dict(original=line, row_nouns=row_nouns.items(line)))
 
     def test_after_a_head_mark(self):
         self.put('会議の資料を作る。' + chr(10) + '会議は明日。資料も送る。' + chr(10) + '会議室' + chr(10) + '・', 4)

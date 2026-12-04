@@ -14,6 +14,7 @@
 ホイール・2026-10-18 うにさん）。最小は処理が成り立つ最小値で、その理由を
 項目ごとに書く。
 """
+from quiet_errors import note as _quiet   # 黙って捨てるエラーを数える（第3章の5・CN_QUIET_ERRORS）
 import importlib
 import tkinter as tk
 
@@ -126,6 +127,18 @@ ITEMS = (
     # 俯瞰でブックマークのある行の字（2026-11-20 うにさん「縮小時に、ブックマークがある行は、一回り大きく」）
     ('overview_bookmark', '俯瞰でブックマークのある行の字の大きさ',
      'overview_fast', 'BOOKMARK_SIZE', 'pt', 5, '俯瞰の字は 5pt'),
+    # タイピング検査（2026-11-24 23:33Z うにさん「以下をパラメータに出して」）。次の文から効く
+    ('typing_per_kana', 'タイピング検査：制限時間（かな1字あたり）',
+     'typing_check', 'TIMER_PER_KANA_MS', 'ms', 200, '0.6秒＝600ms'),
+    ('typing_show_after', 'タイピング検査：決定の後、入力文を出すまでの待ち',
+     'typing_check', 'SHOW_TYPED_AFTER_MS', 'ms', 0, ''),
+    ('typing_please', 'タイピング検査：次の文が出た時の「どうぞ」の絵の長さ',
+     'typing_check', 'PLEASE_MS', 'ms', 0, ''),
+    # 決定後の時間（2026-11-29 03:45Z うにさん「どちらも上限を4000」）。上限は typing_check の *_MAX
+    ('typing_score_after', 'タイピング検査：決定の後、スコアを足すまでの待ち',
+     'typing_check', 'SCORE_ADD_DELAY_MS', 'ms', 0, '0 は補正の答えが来たらすぐ'),
+    ('typing_hold_typed', 'タイピング検査：入力文を出してから次の例題までの時間',
+     'typing_check', 'HOLD2_MS', 'ms', 0, ''),
 )
 # 持ち主に `<名前>_MAX` が無い項目の上限（既定が 0＝上限なしの項目は、既定を上限にできない）
 _MAX = {'respell_attempts': 30}
@@ -141,7 +154,7 @@ KEYS = tuple(item[0] for item in ITEMS)
 SECTIONS = (('ime_quiet', '【解析】'), ('tab_wheel_step', '【タブ移動】'), ('copy_emphasis', '【表示】'),
             ('backup_keep', '【保存】'), ('respell_attempts', '【紫の所の読み直し】'),
             ('tab_name_min', '【タブの名前】'), ('title_size', '【タイトルと目次】'), ('long_press', '【マウス】'),
-            ('ruler_width', '【線】'))
+            ('ruler_width', '【線】'), ('typing_per_kana', '【タイピング検査】'))
 _BY_KEY = {item[0]: item for item in ITEMS}
 _ORIGINAL = {}   # 書き換えたモジュールの定数の、書き換える前の値
 
@@ -251,19 +264,23 @@ def apply(app, saved=None):
         try:
             toc.refresh_sizes()
         except Exception:
-            pass
+            _quiet('debug_menu.apply#1')
     fit = getattr(app, '_queue_tab_fit', None)
     if fit is not None and getattr(app, '_tab_widgets', None):
         try:
             app._tab_char_limit = None
             fit()
         except Exception:
-            pass
+            _quiet('debug_menu.apply#2')
 
 
 def set_value(app, key, value, save=True):
     """1項目を変えて、すぐ当てる。既定と同じなら保存から外す。"""
     value = clamp(key, value, app)
+    try:
+        before = normalize(app.settings.get('debug_timings'), app).get(key, default(key, app))
+    except Exception:
+        before = None
     saved = normalize(app.settings.get('debug_timings'), app)
     if value == default(key, app):
         saved.pop(key, None)
@@ -274,6 +291,11 @@ def set_value(app, key, value, save=True):
     apply(app, saved)
     if save:
         app.settings.save()
+    try:        # バックアップの数を0件にした: 今あるバックアップも消すか確かめる（backup_purge・CN_BACKUP_ZERO_PURGE）
+        import backup_purge
+        backup_purge.changed(app, key, before, value)
+    except Exception:
+        _quiet('debug_menu.set_value#1')
     return value
 
 
@@ -416,6 +438,12 @@ def open_window(app, colors=None):
     if row_state.enabled():
         tk.Button(dlg, text='行の状態…', command=lambda: row_state.open_window(app, colors)).pack(
             anchor='w', padx=12, pady=(0, 6))
+    # タイピング検査（typing_check・2026-11-24 うにさん「デバッグ用に、タイピング検査を追加」）。CN_TYPING_CHECK=0 で出さない
+    import typing_check
+    if typing_check.enabled():
+        dlg._typing_check_button = tk.Button(dlg, text='タイピング検査…',
+                                             command=lambda: typing_check.open_window(app, colors))
+        dlg._typing_check_button.pack(anchor='w', padx=12, pady=(0, 6))
     # 削除の記録（deletion_log.txt）の項目は外した（2026-11-17 うにさん「直近で起きていないので、項目を外してください」）。
     # 記録は CN_DELETION_LOG=1 の時だけ（app._deletion_log_on）
     # 解析の記録（項目48-LO・メモリの中の最新40件）。2026-11-09 うにさん「再解析のデバッグは一旦外したまま……一旦外して」：
@@ -581,7 +609,7 @@ def usage_text():
     try:
         usage_counts.install()          # 呼ばれていない段も名前で並ぶように（答えは変えない）
     except Exception:
-        pass
+        _quiet('debug_menu.usage_text#1')
     parts = ['数える単位は1行（同じ行で何度呼ばれても1回）。called＝呼ばれた行・used＝働いた行・'
              'effect＝その直しが答えに残った行。']
     for heading, rows in zip(USAGE_HEADINGS, usage_counts.table()):
@@ -638,7 +666,7 @@ def choose_rank_stats(app, on):
     try:
         app.settings.save()
     except Exception:
-        pass
+        _quiet('debug_menu.choose_rank_stats#1')
     import odd_respell
     odd_respell.set_rank_stats(bool(on))
 
@@ -702,12 +730,12 @@ def choose_usage_counts(app, on):
         app.settings.set('debug_usage_counts', bool(on))
         app.settings.save()
     except Exception:
-        pass
+        _quiet('debug_menu.choose_usage_counts#1')
     try:
         import usage_counts
         usage_counts.ON = bool(on)
     except Exception:
-        pass
+        _quiet('debug_menu.choose_usage_counts#2')
 
 
 def reset_usage_counts(app):
@@ -716,7 +744,7 @@ def reset_usage_counts(app):
         import usage_counts
         usage_counts.reset()
     except Exception:
-        pass
+        _quiet('debug_menu.reset_usage_counts#1')
     try:
         import os
         import app as app_module
@@ -725,7 +753,7 @@ def reset_usage_counts(app):
             os.remove(path)
         app._usage_saved = None
     except Exception:
-        pass
+        _quiet('debug_menu.reset_usage_counts#2')
 
 
 def open_f5_effort_window(app, colors=None):

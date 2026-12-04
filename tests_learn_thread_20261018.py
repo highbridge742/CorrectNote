@@ -28,6 +28,13 @@ TEXT = '\n'.join(['図書館で資料を探して、新しい企画書を書き�
 @unittest.skipUnless(janome_import.HAS_JANOME, 'janome')
 class LearnThreadTests(unittest.TestCase):
     def setUp(self):
+        # 2026-11-30 うにさん 11-29 23:45Z カード「作り替える」（本体が形態素の表を読まない形）: 自動学習の解析は見ているタブの子に
+        # 頼む形になった（tests_learn_in_child_20261130）。ここは前の形（本体の別の糸・CN_LEARN_IN_CHILD=0）を見る
+        import os
+        from unittest import mock
+        p = mock.patch.dict(os.environ, {'CN_LEARN_IN_CHILD': '0'})
+        p.start()
+        self.addCleanup(p.stop)
         self.root = tk.Tk()
         self.root.withdraw()
         a = self.a = app.CorrectNoteApp.__new__(app.CorrectNoteApp)

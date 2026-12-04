@@ -586,6 +586,35 @@ def _degree_head(text, tokens, i, j):
     return any(t.pos in ('動詞', '形容詞') or (t.pos_sub or '').startswith('形容動詞語幹') for t in tokens[j + 1:])
 
 
+def _lone_after_adj(tokens, k, i):
+    """並びの頭の1字の名詞が、すぐ前の形容詞の連体の形（長い｜間・広い｜庭）に掛かる身近な語か。形容詞＋1字の名詞は
+    ふつうの名詞句で、後ろの語（客間）とは別の語（2026-11-28 補正担当・作った例 長い間客間 → 観客 の書き換え）。
+    CN_KEYSLIP_LONE_AFTER_ADJ=0 で前のまま"""
+    if os.environ.get('CN_KEYSLIP_LONE_AFTER_ADJ') == '0' or k != i or k == 0:
+        return False
+    p = tokens[k - 1]
+    return (p.pos == '形容詞' and str(p.pos_sub or '').startswith('自立') and p.infl_form == '基本形'
+            and p.end == tokens[k].start and _rank(tokens[k].surface) <= COMMON)
+
+
+def _adj_stem_head(tokens, k, j):
+    """1字の漢字の語が形容詞の語幹（その字＋い が1語の形容詞: 厚・長・細）で、すぐ後ろに漢字の名詞が続く（厚｜爪）なら、
+    語幹＋名詞の複合語（厚爪・細道）の頭で、IME が単漢字を並べた跡ではない（2026-12-02 写しの比べ: 厚爪対応 を
+    熱い爪対応 に直していた）。CN_KEYSLIP_ADJ_STEM=0 で前のまま"""
+    if os.environ.get('CN_KEYSLIP_ADJ_STEM') == '0' or k + 1 >= j:
+        return False
+    t, u = tokens[k], tokens[k + 1]
+    if len(t.surface) != 1 or not _kanji(t.surface) or u.start != t.end or u.pos != '名詞' \
+            or not u.surface or not all(_kanji(c) for c in u.surface):
+        return False
+    try:
+        from morphology import tokenize
+        a = list(tokenize(t.surface + 'い'))
+    except Exception:
+        return False
+    return len(a) == 1 and a[0].pos == '形容詞'
+
+
 def _cores(text, tokens, odd=()):
     """疑う語の並び [(i, j, 弱い)]（tokens の添字）。弱い: ひらがなだけの行の切れ端だけが根拠（抜きだけ試す）。"""
     n = len(tokens)
@@ -605,7 +634,10 @@ def _cores(text, tokens, odd=()):
             j += 1
         run = tokens[i:j]
         face = text[run[0].start:run[-1].end]
-        if (len(run) >= 2 and any(_lone_kanji(tokens[k], tokens, k) for k in range(i, j))
+        if (len(run) >= 2 and any(_lone_kanji(tokens[k], tokens, k) and not _lone_after_adj(tokens, k, i)
+                                  and not _adj_stem_head(tokens, k, j)
+                                  and not (k > i and _adj_stem_head(tokens, k - 1, j))
+                                  for k in range(i, j))
                 and _unit(face) is not True and _rank(face) >= RARE and not _degree_head(text, tokens, i, j)):
             cores.add((i, j))
         i = j
@@ -1856,6 +1888,26 @@ def _suffix_compound(text, s, e):
 
 
 
+COMPOUND_FIX_COMMON = 450
+
+
+def _common_word_compound(text, s, e):
+    """直そうとする所が、語の作りどおりの複合語（_word_compound: 行｜移動）で、2字以上の語がどれも よく使う語（順位
+    COMPOUND_FIX_COMMON 以内）なら、IME が読みどおりに変換した語の並びで、1キーの打ち違いの跡ではない。書き換えない
+    （2026-11-30 補正担当・写しアプリの全タブ比べ 初期状態: 行移動 → 行動）。CN_KEYSLIP_FIX_WORD_COMPOUND=0 で前のまま。"""
+    if os.environ.get('CN_KEYSLIP_FIX_WORD_COMPOUND') == '0' or not _word_compound(text, s, e):
+        return False
+    try:
+        from morphology import tokenize
+        toks = [t for t in tokenize(text) if t.start < e and s < t.end]
+    except Exception:
+        return False
+    longs = [t for t in toks if len(t.surface) >= 2]
+    # 漢字の語だけ（分｜トン｜下 のような片仮名を挟む並びは打ち違いの跡のことがある: bench hand_shift）
+    return (bool(longs) and all(all(_kanji(c) for c in t.surface) for t in toks)
+            and all(_rank(t.surface) <= COMPOUND_FIX_COMMON for t in longs))
+
+
 def _word_compound(text, s, e):
     """紫に足す所が、ちょうど辞書の語の並び（名詞・接頭・接尾）で、1字の漢字の語が2つ続く所が無いなら足さない。
     隣のキーの打ち違いで読みが辞書に無くなると、IME は1字ずつの漢字に分けて変換する（寺木升・素管・段代）。
@@ -1880,6 +1932,23 @@ def _word_compound(text, s, e):
 def _kanji_or_kata(face):
     return all(_kanji(c) or _kata(c) or c == 'ー' for c in face)
 
+def _typed_as_kana(line, done, s, e):
+    """窓の中に、打った行ではひらがなのままの所を前の段が中で漢字に当てた所（あしたは → 明日葉）が在るか。
+    この段の紫は「IME が隣のキーの読みを変換した」形の印なので、打った人が変換していない所には付けない
+    （2026-11-28 補正担当・作った例 あしたは雨が…）。CN_KEYSLIP_KANA_TYPED=0 で前のまま"""
+    if os.environ.get('CN_KEYSLIP_KANA_TYPED') == '0' or done == line:
+        return False
+    if not any(_kanji(c) for c in done[s:e]):
+        return False
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, line, done, autojunk=False).get_opcodes():
+        if tag != 'replace' or not (j1 < e and s < j2):
+            continue
+        seg = line[i1:i2]
+        if seg and all('ぁ' <= c <= 'ゖ' or c == 'ー' for c in seg) and any(_kanji(c) for c in done[j1:j2]):
+            return True
+    return False
+
+
 def _apply(line, result, done, marks):
     out = dict(result)
     new = done
@@ -1887,6 +1956,8 @@ def _apply(line, result, done, marks):
     for m in sorted(marks, key=lambda m: -m[0]):
         s, e, face, src = m[:4]
         if face and (_to_rarer(src, face) or _whole_kana_noun(src, face) or _kana_suffix(src, face)):
+            continue
+        if face and _common_word_compound(done, s, e):
             continue
         if face:
             new = new[:s] + face + new[e:]
@@ -1896,6 +1967,8 @@ def _apply(line, result, done, marks):
             if any(x <= s and e <= y for x, y in _odd_in(out, line, done)):
                 continue
             if _time_head(done, s, e) or _suffix_compound(done, s, e) or _word_compound(done, s, e):
+                continue
+            if _typed_as_kana(line, done, s, e):
                 continue
             odd_add.append((s, e))
     if new == done and not odd_add:

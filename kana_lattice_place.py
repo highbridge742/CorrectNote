@@ -194,7 +194,8 @@ def _explained_nouns(a, spans, store, dict_index, LK, before='', doubts=None):
                 m_ = n + 1
                 while m_ < len(spans) and spans[m_][4] == '名詞':
                     m_ += 1
-                doubts.append((a + s, a + spans[m_ - 1][1]))
+                if not _kana_usual_run(''.join(x[3] for x in spans[n:m_])):
+                    doubts.append((a + s, a + spans[m_ - 1][1]))
             return []
         if pos != '名詞' or not any(_kanji(c) for c in face):
             if pos == '名詞' and len(rd) >= MIN_WORD and not _kana_noun_ok(
@@ -287,14 +288,19 @@ def _explained_nouns(a, spans, store, dict_index, LK, before='', doubts=None):
                 others = [f for f in others if f in kept and f not in usual]
         # 門を通る表記がその読みで1つだけの漢語（れんきゅう → 連休: 身近さの表で身近）は、一般の文章の順位が COMMON_FACE
         # より少し後ろでも表記は迷わない。決まらない紫にせず置く。CN_LATTICE_ONE_FAMILIAR=0
-        if not usual and len(faces) == 1 and others == faces and os.environ.get('CN_LATTICE_ONE_FAMILIAR') != '0':
+        # 一般に使わないほかの表記（牛にゅう: 順位が OTHER_FACE より後ろ）は数えない（ぎゅうにゅう が紫になっていた・
+        # 2026-11-30 補正担当・作った正しい文）。CN_LATTICE_ONE_FAMILIAR_RARE=0 で前のまま
+        _one = (len(others) == 1 if os.environ.get('CN_LATTICE_ONE_FAMILIAR_RARE') != '0'
+                else len(faces) == 1 and others == faces)
+        if not usual and _one and os.environ.get('CN_LATTICE_ONE_FAMILIAR') != '0':
             try:
                 import kana_keep as _kk
                 # 門の外のほかの表記（でんき → 電気: 門を通らない）が一般によく使われるなら決めない（伝記 にしない）
                 raw_ = LK._kanji_choices(rd, store, dict_index) or []
-                if _kk.is_kango(faces[0], rd) and len(faces[0]) >= 2 \
-                        and not any(f != faces[0] and ime_reconvert._rank(f) <= OTHER_FACE for f in raw_):
-                    usual, others = list(faces), []
+                one_ = others[0]
+                if _kk.is_kango(one_, rd) and len(one_) >= 2 \
+                        and not any(f != one_ and ime_reconvert._rank(f) <= OTHER_FACE for f in raw_):
+                    usual, others = [one_], []
             except Exception:
                 pass
         if len(usual) > 1 and not others and os.environ.get('CN_LATTICE_OWN_RARE') != '0':
@@ -1016,6 +1022,16 @@ def _cuts_word(line, a, b):
             if (t.pos in ('副詞', '連体詞', '接続詞') and getattr(t, 'has_reading', True) and len(t.surface) >= 2
                     and (t.start < a < t.end or t.start < b < t.end)):
                 return True
+            # かなで始まり漢字を含む辞書の1語（お｜前）の途中で切る所も同じ（そこがお前 → 顔＋前 の紫・2026-11-25
+            # 補正担当、正しい文2000行）。CN_LATTICE_CUT_MIXED=0 で前のまま
+            if (os.environ.get('CN_LATTICE_CUT_MIXED') != '0' and getattr(t, 'has_reading', True)
+                    and len(t.surface) >= 2 and _hira(t.surface[0]) and any(_kanji(c) for c in t.surface)
+                    and t.start < b < t.end):
+                return True
+            # 接頭詞の かな（お｜店・ご｜飯）を、すぐ後ろの漢字の語から切り離して前の語に付ける所も同じ
+            if (os.environ.get('CN_LATTICE_CUT_MIXED') != '0' and t.pos == '接頭詞' and t.end == b
+                    and t.surface and all(_hira(c) for c in t.surface) and b < len(line) and _kanji(line[b])):
+                return True
     except Exception:
         return False
     return False
@@ -1031,6 +1047,13 @@ def _not_noun_word(line, a, b):
         hit = [t for t in tokenize(line) if t.start < b and a < t.end]
         if not hit or hit[0].start != a or hit[-1].end != b:
             return False
+        if (hit[0].pos == '名詞' and str(hit[0].pos_sub or '').startswith('非自立')
+                and os.environ.get('CN_LATTICE_DOUBT_FORMAL_NOUN') != '0'
+                and all(getattr(t, 'has_reading', True) for t in hit)
+                and all(t.pos in ('助詞', '助動詞') or (t.pos == '動詞' and t.base_form == 'する') for t in hit[1:])):
+            # 形式名詞（よう・こと・ため）で始まり、後ろが助詞・助動詞・する だけの所（出す｜よう｜に｜し）は、かなで書く
+            # 普通の言い回しで、名詞の表記を決める所ではない（2026-12-03 うにの誤判定タブ）。CN_LATTICE_DOUBT_FORMAL_NOUN=0
+            return True
         if hit[0].pos == '名詞':
             # 代名詞（いつ・どこ・これ）で始まり、後ろが助動詞・助詞だけの紫（いつ｜な｜の）も名詞の表記を決める所ではない
             # （2026-11-20 正しい文の見直し）。CN_LATTICE_DOUBT_PRONOUN=0 で前のまま
@@ -1059,6 +1082,21 @@ def _not_noun_word(line, a, b):
         return bool(rows) and not any(str(r[0]).startswith('名詞') for r in rows)
     except Exception:
         return False
+
+
+def _kana_usual_run(rd):
+    """かなの並びを辞書がそのまま、かなで書くのが普通の名詞（形式名詞・形容動詞の語幹・副詞にもなる名詞）だけに読むか
+    （ころ｜きれい）。格子が頭を漢字の接頭詞に切った読み（こ｜ろ…）は解析の読みと違い、区切りの怪しさの紫を付けない
+    （2026-11-25 補正担当、正しい文2000行: 若いころきれいだった）。CN_LATTICE_PAIR_KANA_USUAL=0 で前のまま（偽）"""
+    if os.environ.get('CN_LATTICE_PAIR_KANA_USUAL') == '0' or not rd:
+        return False
+    try:
+        from morphology import tokenize
+        tk = list(tokenize(rd))
+    except Exception:
+        return False
+    return bool(tk) and ''.join(t.surface for t in tk) == rd and all(
+        t.pos == '名詞' and str(t.pos_sub or '').startswith(('非自立', '形容動詞語幹', '副詞可能')) for t in tk)
 
 
 def _doubt_marks(line, result, done, doubts):
@@ -1491,6 +1529,16 @@ def _rollin_finish(line, result, found):
     return out
 
 
+def _done_to_line(line, done, x, y):
+    """done の [x, y) を line の位置に。同じ字の所の中に収まる時だけ（違えば None）"""
+    if done == line:
+        return (x, y)
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, line, done, autojunk=False).get_opcodes():
+        if tag == 'equal' and j1 <= x and y <= j2:
+            return (i1 + x - j1, i1 + y - j1)
+    return None
+
+
 def repair_line(line, result, store, dict_index):
     """result: ほかの補正の答え。かなのまま残った並び（ほかの補正が触っていない所）だけに置く。"""
     if not isinstance(result, dict):
@@ -1542,6 +1590,14 @@ def repair_line(line, result, store, dict_index):
                 out = dict(result)
                 out['odd_spans'] = list(result.get('odd_spans') or []) + bad
                 return out
+    # 表記の決まらない名詞（紫）のすぐ隣に置く名詞（とう｜しお → 塩）は、2つで1つの語の打ち違いかもしれず、半分だけ
+    # 漢字にすると間違った書き換えになる。置かず、紫だけ（2026-11-30 補正担当・束の手のずれ）。CN_LATTICE_NEXT_TO_DOUBT=0 で前のまま
+    if places and doubts and os.environ.get('CN_LATTICE_NEXT_TO_DOUBT') != '0':
+        nd = [p for p in places if not any(p[0] == d[1] or p[1] == d[0] for d in doubts)]
+        if len(nd) < len(places):
+            places = nd
+            if not places:
+                return _doubt_marks(line, result, done, doubts)
     if not places:
         return result
     # ほかの補正が迷った所（unsure）は、置く語でその所が全部埋まるときだけ置く（しょうひんばんごう → 商品番号）
@@ -1594,6 +1650,14 @@ def repair_line(line, result, store, dict_index):
                 continue
             d = sum(len(f) - (pe - ps) for ps, pe, f in places if pe <= x)
             if new[x + d:y + d] == done[x:y]:
+                # 紫は元の行の位置（correction_entry の CN_ODD_LINE_COORDS）。置いた所でずらした位置にしない
+                # （、ぎゅうにゅ のように前の置き方の字数の差だけずれていた・2026-11-30 補正担当）。
+                # CN_LATTICE_DOUBT_LINE_COORDS=0 で前のまま
+                if os.environ.get('CN_LATTICE_DOUBT_LINE_COORDS') != '0' and os.environ.get('CN_ODD_LINE_COORDS') != '0':
+                    xy = _done_to_line(line, done, x, y)
+                    if xy is not None:
+                        keep.append(xy)
+                    continue
                 keep.append((x + d, y + d))
         if keep:
             out['odd_spans'] = list(out.get('odd_spans') or []) + keep

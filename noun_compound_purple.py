@@ -25,9 +25,16 @@ _orig = {}
 _ADJ = re.compile('「(.+?)」と「(.+?)」は続けて置けない')
 
 
+def _kata_unknown(t, face):
+    """辞書に読みの無い片仮名だけの3字以上の名詞（グリム）。片仮名の語は読みが表記そのままで、外来語・名前の多くは
+    辞書に無い（2026-11-28 補正担当、正しい文 グリム｜兄弟）。CN_NOUN_COMPOUND_KATA_UNKNOWN=0 で見ない"""
+    return (os.environ.get('CN_NOUN_COMPOUND_KATA_UNKNOWN') != '0' and t.pos == '名詞' and len(face) >= 3
+            and all('ァ' <= c <= 'ヶ' or c == 'ー' for c in face) and face[0] != 'ー')
+
+
 def _word(t):
     face = t.surface or ''
-    if t.pos != '名詞' or not getattr(t, 'has_reading', False) or len(face) < 2:
+    if t.pos != '名詞' or len(face) < 2 or not (getattr(t, 'has_reading', False) or _kata_unknown(t, face)):
         return False
     if str(t.pos_sub or '').startswith(('接尾', '数', '代名詞', '非自立')):
         return False

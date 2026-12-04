@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """Tk-side scheduling for the isolated engine. Only completed values cross back."""
 import keyboard_layout
+import romaji_ime   # ローマ字の読み方の型を子への頼みに載せる（2026-11-27・CN_ROMAJI_IME_TO_CHILD）
 import os
+import sys
 import pickle
 import time
 import traceback
@@ -96,6 +98,7 @@ def _request(app, task, scope, background=False, fields=None):
         worker.close();worker=None;setattr(app,state_name,None)
     if worker is None:
         worker=Worker();setattr(app,worker_name,worker)
+    child_priority(worker,background)
     state=state_key(app)
     data=snapshot(app) if getattr(app,state_name,None)!=state else None
     if data is not None:data['_state_identity']=state
@@ -105,6 +108,41 @@ def _request(app, task, scope, background=False, fields=None):
     if request_name=='_async_request':app._async_request_at=time.monotonic()
     elif request_name=='_async_background_request':app._async_background_request_at=time.monotonic()
     return identifier
+
+
+# 見ていないタブの解き直しの間だけ、子の優先度を Windows の「通常以下」に下げる（2026-11-29 取りまとめ 17:31Z・うにさんに A〜D を
+# 尋ねている間は勧めた A で進める。うにさん 16:06Z「処理を軽くできるところがないか検討して」）。見ているタブ・打った行・見えている
+# 範囲・一覧などの求めの前には「通常」に戻す。変えるのは求めの種類が変わった時だけ（行ごとには変えない）。自分の子のプロセスだけで、
+# PC の設定は変えない。CN_BG_CHILD_PRIORITY=0 で前の形（いつも通常）。試験: tests_bg_child_priority_20261130
+PRIORITY_NORMAL=0x20
+PRIORITY_BELOW_NORMAL=0x4000
+
+
+def child_priority(worker,background):
+    want=PRIORITY_BELOW_NORMAL if (background and os.environ.get('CN_BG_CHILD_PRIORITY')!='0') else PRIORITY_NORMAL
+    if getattr(worker,'_cn_priority',PRIORITY_NORMAL)==want:return False
+    try:
+        pid=worker.process.pid
+    except Exception:
+        return False
+    if not set_process_priority(pid,want):return False
+    try:worker._cn_priority=want
+    except Exception:pass
+    return True
+
+
+def set_process_priority(pid,value):
+    if sys.platform!='win32' or not pid:return False
+    try:
+        import ctypes
+        k=ctypes.WinDLL('kernel32',use_last_error=True)
+        k.OpenProcess.restype=ctypes.c_void_p
+        h=k.OpenProcess(0x0200,False,int(pid))      # PROCESS_SET_INFORMATION
+        if not h:return False
+        try:return bool(k.SetPriorityClass(ctypes.c_void_p(h),value))
+        finally:k.CloseHandle(ctypes.c_void_p(h))
+    except Exception:
+        return False
 
 
 def _cancel_request(app,background):
@@ -193,7 +231,25 @@ def _poll(app, scope, background=False):
     if result is not None:
         setattr(app,request_name,None)
         if not background:memory_usage.queue_release(app, 'foreground')
+        elif request_name=='_async_background_request':note_background_answer(app)
     return True,result
+
+
+# 見ていないタブの解き直しに休みを入れる（2026-11-29 21:34Z うにさん「メモリ使用量、低・中はB案の休みを入れる」）: 裏のタブの1行の
+# 答えが来たら、頼んでから答えが来るまでと同じ時間だけ、次の裏の求めを出さない（子の CPU 約半分）。高は休まない（今の案A のまま）。
+# 見ているタブ・打った行・見えている範囲・一覧の求めは休まない。設定は求めのたびに見る。CN_BG_REST=0 で前の形。
+# 試験: tests_bg_rest_20261130
+def bg_rest_on(app):
+    if os.environ.get('CN_BG_REST')=='0':return False
+    return memory_usage.mode(app)!=memory_usage.MEMORY_HIGH
+def note_background_answer(app):
+    now=time.monotonic()
+    asked=getattr(app,'_async_background_request_at',None)
+    if asked is None or now<asked:return
+    app._bg_rest_until=now+(now-asked)
+def bg_resting(app):
+    until=getattr(app,'_bg_rest_until',None)
+    return until is not None and bg_rest_on(app) and time.monotonic()<until
 
 
 def _error(app):
@@ -310,6 +366,23 @@ def _tab_has_kana(text):
     return tab_has_kana(text)
 
 
+# 表示の単位の控えを、今の本文に無い行の分だけ捨てる（2026-12-01・写しで打つたびに増え続けた・分割の表示では捨てる所
+# _build_editor_units を通らない）。数が「今の行の数×2＋UNITS_CACHE_SLACK」を超えた時だけ。今の行の分は全部残す。
+# CN_UNITS_CACHE_PRUNE=0 で前の形。試験: tests_units_cache_prune_20261201
+UNITS_CACHE_SLACK=256
+
+
+def _prune_units(app):
+    if os.environ.get('CN_UNITS_CACHE_PRUNE')=='0':return
+    lines=getattr(app,'_prev_lines',None) or ()
+    limit=2*len(lines)+UNITS_CACHE_SLACK
+    units=app._units_cache;suspect=app._suspect_units_cache
+    if len(units)<=limit and len(suspect)<=2*limit:return
+    keep=set(lines)
+    app._units_cache={k:v for k,v in units.items() if k[0] in keep}
+    app._suspect_units_cache={k:v for k,v in suspect.items() if k[0] in keep}
+
+
 def _unit_values(app,result,value):
     key=(result['original'],result['corrected'])
     if not hasattr(app,'_units_cache'):app._units_cache={}
@@ -317,6 +390,7 @@ def _unit_values(app,result,value):
     app._units_cache[key]=value['corrected_units']
     app._suspect_units_cache[key+(False,)]=value['original_units']
     app._suspect_units_cache[key+(True,)]=value['corrected_units']
+    _prune_units(app)
     from boundary_colors import remember
     remember(app,value.get('navigation'))
 
@@ -413,6 +487,11 @@ def finish_typed_inflight(app):
 
 def line_step(app,count):
     if plans_waiting(app):return    # a moment: the rows on screen get their sizes first
+    if learn_waiting(app):
+        # 学習の解析の答えを待つ間は次の行を頼まない。打った行が次なら、学習の頼みを取り消して先に通す（後で頼み直す）
+        todo=getattr(app,'_analyze_todo',None) or ()
+        pos=getattr(app,'_analyze_pos',0)
+        if not (0<=pos<len(todo) and learn_give_way(app,todo[pos])):return
     if input_work.token(app)!=getattr(app,'_analyze_work',None):return
     if state_key(app)!=getattr(app,'_analyze_dependencies',None):
         app._analyze();return
@@ -467,6 +546,7 @@ def line_step(app,count):
                     value=shared_rows.take_for(app,task,app._analyze_ctx,getattr(app,'_attested_surfaces',{}))
                 if value is None:
                     if ime_speculation.waiting(app):return   # the composed row first
+                    if not units_only and learn_on() and learn_submit(app,next_row=i):return   # 学習の解析を先に（打った行は後に回さない）
                     _request(app,task,scope)
                     return
             elif value is None:return
@@ -478,7 +558,8 @@ def line_step(app,count):
                 app._analyze_ctx=prepared['context'];app._attested_surfaces=prepared['attested']
                 app._line_words_cache=dict(prepared['words'])
             app.line_results[i]=analysis_context.completed(value)
-            shared_rows.remember(app,app.line_results[i],value,app._analyze_ctx,app._analyze_dependencies)
+            if not app.line_results[i].get('tab_words_used'):    # 周りの語で直した行の答えは、同じ字のほかの行と分け合わない
+                shared_rows.remember(app,app.line_results[i],value,app._analyze_ctx,app._analyze_dependencies)
             _unit_values(app,value['result'],value)
             reinput=getattr(app,'_reinput',None)
             if reinput is not None:reinput.on_answer(value['result'])
@@ -511,18 +592,43 @@ def defer_heavy(app,i):
             and i not in getattr(app,'_heavy_redo',()))
 
 
+def nearby_unused():
+    """補正が上下の行の語を使わない間か（correction_entry が CN_NEARBY_WORDS_OFF で捨てる・うにさん 11-19・11-21）。その間は行の頼みに
+    付けない: 子は捨てて解くので答えは同じで、同じ字の行の分け合いの鍵（analysis_context.signature）がそろう（2026-11-30・
+    CN_NEARBY_SEND=0 で前の形＝いつも付ける・試験 tests_nearby_unsent_20261130）。"""
+    return os.environ.get('CN_NEARBY_SEND')!='0' and os.environ.get('CN_NEARBY_WORDS_OFF')!='0'
+
+
+def _between_rows(app):
+    """上下の語を付けない時も、子が1行を解き終えた合間の合図（待っているオンマウス・F5 を開く）は今まで通り出す。"""
+    hook=getattr(app,'_between_rows_hooks',None)
+    if hook is not None:hook()
+    return ()
+
+
 def line_task(app,i,res,units_only):
     lines=app._prev_lines
     return dict(kind='units' if units_only else 'line',line=lines[i],result=res,
         context=app._analyze_ctx,input_method=(app.settings.get('input_method') or 'kana'),
-        keyboard=keyboard_layout.spec(app.settings),
-        nearby=() if units_only else app._nearby_words_for(i),
+        keyboard=keyboard_layout.spec(app.settings),romaji_profile=romaji_ime.task_profile(),   # 読み方の型（2026-11-27）
+        nearby=() if units_only else (_between_rows(app) if nearby_unused() else app._nearby_words_for(i)),
         lines=lines if units_only else None,
         recent=app.recent_words.words() if getattr(app,'recent_words',None) is not None else (),
         readings=input_work.line_readings(app,i,lines),calculations=input_work.line_calculations(app,i,lines),attested=getattr(app,'_attested_surfaces',{}),
         tab_has_kana=None if units_only else _tab_has_kana(getattr(app,'_analyze_text',None)),
         previous_line=None if units_only else analysis_context.previous_line_of(lines,i),
-        defer_heavy=not units_only and defer_heavy(app,i))
+        defer_heavy=not units_only and defer_heavy(app,i),
+        **_unify_fields(app,i,units_only,res))
+
+
+def _unify_fields(app,i,units_only,previous=None):
+    """行の頼みに、周りでよく使われた語を付ける（表記ゆれの統一・spelling_unify・CN_SPELLING_UNIFY）。打った行は今の周りの
+    語、ほかの行は前の答えが使った語だけ。"""
+    try:
+        import spelling_unify
+        return spelling_unify.task_fields(app,i,units_only,previous)
+    except Exception:
+        return {}
 
 
 def background_step(app,st):
@@ -555,15 +661,15 @@ def background_step(app,st):
     if not present:
         if st['ctx'] is None:
             value=cached_context(app,st['text'])
-            if value is None:_request(app,dict(kind='prepare',lines=st['lines']),scope,background=True)
+            if value is None and not bg_resting(app):_request(app,dict(kind='prepare',lines=st['lines']),scope,background=True)
         else:
             i=st['pos']
             from context_vec import build_nearby_words
             words=st['words'];lines=st['lines']
-            nearby=build_nearby_words(len(lines),i,lambda k:words.get(lines[k],[]) if 0<=k<len(lines) else [])
+            nearby=() if nearby_unused() else build_nearby_words(len(lines),i,lambda k:words.get(lines[k],[]) if 0<=k<len(lines) else [])
             task=dict(kind='units' if units_only else 'line',line=lines[i],result=st['results'][i],
                 context=st['ctx'],input_method=(app.settings.get('input_method') or 'kana'),
-                keyboard=keyboard_layout.spec(app.settings),
+                keyboard=keyboard_layout.spec(app.settings),romaji_profile=romaji_ime.task_profile(),   # 読み方の型（2026-11-27）
                 nearby=nearby,attested=st['attested'],
                 recent=app.recent_words.words() if getattr(app,'recent_words',None) is not None else (),
                 readings=_background_readings(st,i),calculations=_background_readings(st,i,'calculations'),
@@ -571,7 +677,7 @@ def background_step(app,st):
                 previous_line=None if units_only else analysis_context.previous_line_of(lines,i))
             # the same row with the same inputs is already finished elsewhere (shared_rows, 2026-11-08)
             value=None if units_only else shared_rows.take_for(app,task,st['ctx'],st['attested'])
-            if value is None:_request(app,task,scope,background=True)
+            if value is None and not bg_resting(app):_request(app,task,scope,background=True)
     if value is None:return
     if st['ctx'] is None:
         _save_context(app,st['text'],value)
@@ -695,6 +801,9 @@ def _drop_packed(app,lines):
         app._packed_rows=[item for item in held if not _same_tab(current,item[0])]
 
 
+PLANS_KEEP_ROW_S = 1.0
+
+
 def plans_ask(app,texts):
     """Ask the open tab's child for the plans of rows on screen, without waiting (boundary_colors, 2026-11-03).
 
@@ -702,6 +811,12 @@ def plans_ask(app,texts):
     if not CHILD_CANDIDATES or not child_alive(app):return None
     pending=getattr(app,'_async_request',None)
     if pending is not None and pending[0][0]!='line':return None
+    if (pending is not None and os.environ.get('CN_PLANS_KEEP_LONG_ROW')!='0'
+            and time.monotonic()-getattr(app,'_async_request_at',0.0)>=PLANS_KEEP_ROW_S):
+        # 子が長く解いている本体の行（重い行は1行5〜30秒）は取り消さない: 取り消すと初めからになり、スクロールのたびに
+        # 見えている行が終わらなくなる（2026-11-28・CN_DROPDOWN_ASK_NO_SUPERSEDE と同じ形）。区切りは行の答えと一緒に
+        # 届くか、解析の後に作る（boundary_colors._plans_given_up）。CN_PLANS_KEEP_LONG_ROW=0 で前の形
+        return None
     try:
         task=dict(kind='plans',texts=list(texts))
         if pending is not None:cancel_foreground_request(app)
@@ -727,6 +842,72 @@ def plans_cancel(app,scope):
     if pending is not None and pending[0]==scope:cancel_foreground_request(app)
 
 
+# 自動学習の解析（janome）を見ているタブの子に頼む（2026-11-30 取りまとめ 01:32Z・うにさん 11-29 23:45Z「作り替える」＝本体が形態素の
+# 表を読まない形・案A）。頼みは1つずつ、本体の頼みの口（_async_request）を使う。頼むのは口が空いている時か、見ているタブの
+# 打った行でない行を頼む前（line_step）。打った行が来たら学習の頼みを取り消して先に通す（後で頼み直す）。中で裏のタブの頼みが
+# 出ている間は出さない。子が答えられなければ本体で解析する（LEARN_IN_MAIN）。CN_LEARN_IN_CHILD=0 で前の形（本体の別の糸）。
+# 試験: tests_learn_in_child_20261130
+LEARN_IN_MAIN=object()
+
+
+def learn_on():
+    return os.environ.get('CN_LEARN_IN_CHILD')!='0'
+
+
+def learn_offer(app,text):
+    jobs=getattr(app,'_learn_jobs',None)
+    if jobs is None:jobs=app._learn_jobs=[]
+    jobs.append(text)
+
+
+def learn_jobs(app):
+    return list(getattr(app,'_learn_jobs',None) or ())
+
+
+def learn_waiting(app):
+    pending=getattr(app,'_async_request',None)
+    return pending is not None and pending[0][0]=='learn'
+
+
+def learn_submit(app,next_row=None):
+    """待っている学習の解析を子に頼めれば頼む（頼んだら True）。"""
+    jobs=getattr(app,'_learn_jobs',None)
+    if not jobs or getattr(app,'_closing',False):return False
+    if getattr(app,'_async_request',None) is not None:return False
+    if next_row is not None and next_row in typed_rows(app):return False
+    if _shared(True,_worker_fields(True,app)[0]) and getattr(app,'_async_background_request',None) is not None:return False
+    try:
+        scope=('learn',time.monotonic())
+        return _request(app,dict(kind='learn_tokens',text=jobs[0]),scope) is not None
+    except Exception:
+        traceback.print_exc()
+        return False
+
+
+def learn_give_way(app,row):
+    """打った行 row を頼む前: 学習の頼みが出ていれば取り消す（後で頼み直す）。取り消したら True。"""
+    if not learn_waiting(app) or row not in typed_rows(app):return False
+    cancel_foreground_request(app)
+    return True
+
+
+def learn_poll(app):
+    """学習の頼みの答えを見る: (本文, 語の並び) か None（まだ・頼んでいない）。子が答えられなければ語の並びは LEARN_IN_MAIN。"""
+    pending=getattr(app,'_async_request',None)
+    if pending is None or pending[0][0]!='learn':return None
+    jobs=getattr(app,'_learn_jobs',None) or []
+    try:
+        present,value=_poll(app,pending[0])
+    except Exception:
+        app._async_request=None
+        return (jobs.pop(0),LEARN_IN_MAIN) if jobs else None
+    if not present or value is None and getattr(app,'_async_request',None) is not None:return None
+    if not jobs:return None
+    import learning_tokens
+    text=jobs.pop(0)
+    return text,(learning_tokens.unpack(value) or [])
+
+
 def plans_waiting(app):
     pending=getattr(app,'_async_request',None)
     return pending is not None and pending[0][0]=='plans'
@@ -734,6 +915,9 @@ def plans_waiting(app):
 
 def ask_child(app,task):
     """The answer of the open tab's child, or None: then the caller works it out itself."""
+    if getattr(app,'_dropdown_local_only',False):
+        # 一覧を本体にある物だけで組む間（f5_async._local_list・CN_DROPDOWN_ASK_NO_SUPERSEDE）: 子に尋ねず、本体で表も読まない
+        return []
     if not CHILD_CANDIDATES:return None
     worker=getattr(app,'_correction_worker',None)
     if worker is None or getattr(worker,'closed',False):
