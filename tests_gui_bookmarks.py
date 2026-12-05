@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Bookmarks stay current when saving or changing tabs during analysis preparation."""
 from pathlib import Path
-import json,shutil,subprocess,sys,tempfile,time,traceback,unittest
+import json,os,shutil,subprocess,sys,tempfile,time,traceback,unittest
 
 def child():
     import tkinter as tk
@@ -49,18 +49,30 @@ def child():
                 ascent=int(w.tk.call('font','metrics',w.cget('font'),'-ascent'))
                 height=int(w.tk.call('font','metrics',w.cget('font'),'-linespace'))
                 return w.winfo_rooty()+info[1]+info[4]-ascent+height/2
+            # 飛び先の置き方。1行目付近へ飛ぶ時は 2026-12-01 13:53Z うにさん「前のブックマークを押して1行目付近にスクロールすると、
+            # タイトルと目次が表示されない」で決まりが変わった（R-20261201-09・CN_NAV_TOP_HEADER）: 見出しがあり、一番上に戻しても
+            # 飛び先が窓の中央より上に見える行なら、中央へ寄せずに一番上へ戻す。それ以外（下の行・見出しが無い・=0）は今までどおり
+            # 窓の中央。1行目は見出しの下で中央より上なので、見出しがあれば必ず一番上の形（2026-12-05・GitHub の検査で古い期待が落ちた）
+            # 2026-12-05 うにさん「窓に収まれば上」（CN_NAV_TOP_FITS）: 一番上に置いて窓の中に見える行なら一番上（=0 は中央より上）
+            def at_destination(w,row):
+                middle=root.winfo_rooty()+root.winfo_height()/2
+                limit=middle if os.environ.get('CN_NAV_TOP_FITS')=='0' else w.winfo_rooty()+w.winfo_height()
+                header=a._title_toc is not None and os.environ.get('CN_NAV_TOP_HEADER')!='0'
+                top=header and w.yview()[0]==0.0 and glyph_center(w,row)<limit
+                if row==1 and header:
+                    assert top,(row,w.yview(),glyph_center(w,row),middle)
+                if not top:
+                    assert abs(glyph_center(w,row)-middle)<=2,(root.winfo_height(),row,glyph_center(w,row),middle)
             for window_height in (720,1400):
                 root.geometry(f'1400x{window_height}+10000+10000');root.update()
                 for target in (1,3,15,20):
                     a._goto_line(target);root.update()
-                    middle=root.winfo_rooty()+root.winfo_height()/2
-                    for w in (a.editor,a.result_view):
-                        assert abs(glyph_center(w,target)-middle)<=2,(window_height,target,glyph_center(w,target),middle)
+                    for w in (a.editor,a.result_view):at_destination(w,target)
                     assert a.editor.index('insert')==f'{target}.0'
                     assert a.editor_source_text()==original_text
                 a.last_line_btn.invoke();root.update()
                 assert a.editor.index('insert')=='21.0'
-                assert abs(glyph_center(a.editor,21)-(root.winfo_rooty()+root.winfo_height()/2))<=2
+                at_destination(a.editor,21)
                 a.first_line_btn.invoke();root.update()
                 assert a.editor.index('insert')=='1.0'
                 assert not a.editor.tag_ranges('navigation_head')
@@ -70,15 +82,15 @@ def child():
             # Toolbar and right-pane shortcuts share the central destination.
             a.bookmark_next_btn.invoke();root.update()
             assert a.editor.index('insert')=='3.0'
-            assert abs(glyph_center(a.editor,3)-(root.winfo_rooty()+root.winfo_height()/2))<=2
+            at_destination(a.editor,3)
             a.result_view.mark_set('insert','3.0')
             a._goto_bookmark(True,widget=a.result_view);root.update()
             assert a.result_view.index('insert')=='8.0'
-            assert abs(glyph_center(a.result_view,8)-(root.winfo_rooty()+root.winfo_height()/2))<=2
+            at_destination(a.result_view,8)
             a._set_layout_unified();until(done);root.update()
             a.last_line_btn.invoke();root.update()
             assert a.editor.index('insert')=='21.0'
-            assert abs(glyph_center(a.editor,21)-(root.winfo_rooty()+root.winfo_height()/2))<=2
+            at_destination(a.editor,21)
             a._set_layout_split();until(done);root.update()
             a.first_line_btn.invoke();root.update()
             a.result_view.mark_set('insert','1.0')

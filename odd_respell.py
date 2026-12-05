@@ -4297,7 +4297,14 @@ def _repair_line(line, result, run, store, dict_index, context_vec=None, decided
             try:
                 import broken_shape as _bs
                 mixed = _bs.mixed_katakana_spans(line)
+                # 混ぜ書きの名詞を同じ読みの片仮名にそろえただけ（スくりーん→スクリーン: 後段 kana_kata_mix・うに 外来語は
+                # 片仮名に）は書き換えに数えない。数えると、同じ行の別の所の直し（くたせさい→ください）まで捨てていた
+                # （2026-12-05 v1.20.1 の検査）。CN_RESPELL_MIXED_KATA_SCRIPT=0 で前のまま
+                _same_script = (os.environ.get('CN_RESPELL_MIXED_KATA_SCRIPT') != '0'
+                                and os.environ.get('CN_KANA_KATA_MIX') != '0')
+                _h = lambda t: ''.join(chr(ord(c) - 0x60) if 'ァ' <= c <= 'ヶ' else c for c in t)
                 if mixed and any(o[0] != 'equal' and any(ms < max(o[2], o[1] + 1) and o[1] < me for ms, me in mixed)
+                                 and not (_same_script and o[0] == 'replace' and _h(line[o[1]:o[2]]) == _h(fixed[o[3]:o[4]]))
                                  for o in difflib.SequenceMatcher(None, line, fixed, autojunk=False).get_opcodes()):
                     continue
             except Exception:

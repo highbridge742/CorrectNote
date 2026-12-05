@@ -14666,11 +14666,13 @@ class CorrectNoteApp:
                 return False        # 行の数が多ければ測らずに「入らない」（中央へ）
             height = w.winfo_height()
             middle = max(0, min(height, self.root.winfo_rooty() + self.root.winfo_height() / 2 - w.winfo_rooty()))
-            # 一番上に戻した姿で、その行の下の端が窓の中央より上か
+            # 一番上に戻した姿で、その行の下の端が窓の中に収まるか（2026-12-05 うにさん「窓に収まれば上」・CN_NAV_TOP_FITS。
+            # =0 で前の「窓の中央より上か」）
             w.yview_moveto(0)
             w.update_idletasks()
             info = w.dlineinfo(index)
-            return bool(info) and info[1] + info[3] <= middle
+            limit = middle if os.environ.get('CN_NAV_TOP_FITS') == '0' else height
+            return bool(info) and info[1] + info[3] <= limit
         except Exception:
             return False
 

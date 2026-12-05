@@ -57,14 +57,19 @@ def child():
             a._goto_line(120); pump(0.3)
             a.editor.mark_set('insert', '120.0')
         got = {}
-        for mode in ('0', ''):
+        # 2026-12-05 うにさん（取りまとめ経由のカード）「窓に収まれば上」: 一番上に置いても窓の中に見える行なら一番上
+        # （CN_NAV_TOP_FITS・=0 は前の「中央より上なら一番上」）。8行目は窓に収まるが中央より下、30行目は窓の外
+        for mode, fits in (('0', ''), ('', '0'), ('', '')):
             os.environ['CN_NAV_TOP_HEADER'] = mode
+            os.environ['CN_NAV_TOP_FITS'] = fits
             out = {}
             far(); a._goto_bookmark(forward=False); out['bookmark'] = look()
             far(); a._edge_back = None; a._goto_document_edge(last=False); out['first_row'] = look()
             far(); a._goto_line(2); out['line2'] = look()
+            far(); a._goto_line(8); out['line8'] = look()
+            far(); a._goto_line(30); out['line30'] = look()
             a._goto_line(1); a._goto_line(200); out['line200'] = look()
-            got[mode or 'new'] = out
+            got['0' if mode == '0' else ('middle' if fits == '0' else 'new')] = out
         assert not errors, errors
         print('NAV_TOP', json.dumps(got), flush=True)
         a._on_close()
@@ -97,6 +102,15 @@ class NavTopHeader(unittest.TestCase):
             self.assertGreater(new['line200']['top'], 0.0)              # 下の方は今まで通り中央へ
             old = got['0']
             self.assertFalse(old['bookmark']['shown'], old['bookmark'])     # 前の形は見出しが隠れた
+            for name in ('line8', 'bookmark'):                          # 窓に収まる行は一番上（12-05「窓に収まれば上」）
+                self.assertEqual(new[name]['top'], 0.0, (name, new[name]))
+                self.assertTrue(new[name]['shown'], (name, new[name]))
+            self.assertEqual(new['line8']['insert'], '8')
+            self.assertTrue(new['line30']['head'], new['line30'])         # 窓の外になる行は今どおり中央
+            self.assertGreater(new['line30']['top'], 0.0, new['line30'])
+            middle = got['middle']                                      # CN_NAV_TOP_FITS=0: 中央より下の8行目は中央
+            self.assertTrue(middle['line8']['head'], middle['line8'])
+            self.assertEqual(middle['line2']['top'], 0.0, middle['line2'])
 
 
 if __name__ == '__main__':

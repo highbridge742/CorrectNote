@@ -84,6 +84,9 @@ class MixedChoiceScopeTests(unittest.TestCase):
 
     # 混ぜ書きの外来語を片仮名にする後段 _long_loan（2026-11-09）は止めて、入口の選びの範囲だけを見る
     @patch.dict('os.environ', {'CN_KEYSLIP_LONG_LOAN': '0'})
+    # 後段の外来語の片仮名そろえ（kana_kata_mix・2026-11-25）は選び直しの範囲の外（スくりーん）を変えうる。この試験は
+    # 選び直しの範囲の決め方を見るので、その段だけ止める（2026-12-05 v1.20.1 の検査）
+    @patch.dict('os.environ',{'CN_KANA_KATA_MIX':'0'})
     def test_source_request_boundary_rechecks_original_choice_after_native_acceptance(self):
         import contextual_repair as Q,corrector as C
         from tests_analysis_async import initial

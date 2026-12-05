@@ -445,6 +445,10 @@ def saved_whole(app,text,owner,dependencies,readings,calculations):
     CN_PARK_COMPLETED_ONCE・試験 tests_park_completed_once_20261201）。"""
     import os
     if os.environ.get('CN_PARK_COMPLETED_ONCE')=='0':return False
+    # 読み・計算付きのタブは今まで通り裏の休みに入れる（2026-12-05・R-20261205-02・CN_PARK_COMPLETED_CALC=0 で入れない形）。
+    # その表示の単位はタブを替える時に本文だけの控えへ預けず（app._swap_tab_units）裏の休みにだけ残るので、入れないと
+    # 前に出した計算と同じ字の行の単位が戻らず、統合表示の自動反映が効かなかった（tests_gui_features）
+    if (readings or calculations) and os.environ.get('CN_PARK_COMPLETED_CALC')!='0':return False
     saved=_registry(app).get(owner)
     return bool(saved and saved['text']==text.rstrip('\n') and saved.get('dependencies')==dependencies
                 and tuple(saved.get('readings',()))==tuple(readings)

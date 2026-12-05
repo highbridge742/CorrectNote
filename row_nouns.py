@@ -8,7 +8,9 @@
 ・子（analysis_worker）は 'line' の答えに row_nouns を付ける（child_items: 本体と同じく「世の中の読み」を見て、行の控えを
   使わずに数える）。本体は届いた答えと控えから戻した答えの row_nouns を行の字で覚え（remember）、known で引く
 ・本体は形態素に掛けない。答えの無い行は None（数えない）
-CN_ROW_NOUNS_CHILD=0 で前の形（本体で形態素に掛ける）。試験: tests_row_nouns_child_20261130"""
+CN_ROW_NOUNS_CHILD=0 で前の形（本体で形態素に掛ける）。試験: tests_row_nouns_child_20261130
+・子は補正で解いた形態素の控えを使い回す（2026-12-05・R-20261205-02）。CN_ROW_NOUNS_REUSE=0 で前の形（いつも解き直す）。
+  試験: tests_row_nouns_reuse_20261205・tests_worker_scopes"""
 import os
 
 # 近くの行の名詞を数える時、長い行は頭の ROW_NOUNS_MAX 字だけを形態素に掛ける（2026-11-24 CN_PREDICT_ROW_NOUNS_CAP・公開版の
@@ -54,14 +56,34 @@ def items(line, tokenize=None):
     return out
 
 
+def reuse_on(environ=None):
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_ROW_NOUNS_REUSE') != '0'
+
+
+def _world_sensitive(t):
+    """世の中の読みがあると形が変わり得る語: 頭の1字の感動詞（お・え…）と、それを1語に戻したかなの名詞（表記＝読みの平仮名）。"""
+    s = t.surface or ''
+    if t.pos == '感動詞' and len(s) == 1:
+        return True
+    return t.pos == '名詞' and len(s) >= 3 and t.reading == s and all('ぁ' <= c <= 'ゖ' or c == 'ー' for c in s)
+
+
 def child_items(line, index=None):
     """子の中で数える: 本体と同じ「世の中の読み」を見て（本体は dict_index を読むと登録する）、行の控え（補正が使う形態素の控え）
     を使わない（控えは世の中の読み無しで作った形）。終われば元に戻す。"""
     import morphology
+    world = getattr(index, 'is_world_reading', None) if index is not None and getattr(index, '_world', None) else None
+    if reuse_on() and morphology._TOKENIZATION_CACHE.get() is not None:
+        # 補正で解いた控えを使い回す（2026-12-05・R-20261205-02・同じ行を2回解かない）。控えは今の世の中の読み（無ければ無し）で
+        # 作った形。下で使う読みが同じ（渡された読みが無い・今と同じ）なら同じ答え。違う時は、世の中の読みで変わり得る行
+        # （_restore_interjection_split_nouns の通り道）だけ下で解き直す
+        tokens = morphology.tokenize(head(line))
+        if world is None or world is morphology._WORLD_READING or not any(_world_sensitive(t) for t in tokens):
+            return items(line, lambda _text: tokens)
     saved = morphology._WORLD_READING
     token = morphology._TOKENIZATION_CACHE.set(None)
     try:
-        world = getattr(index, 'is_world_reading', None) if index is not None and getattr(index, '_world', None) else None
         if world is not None:
             morphology._WORLD_READING = world
         return items(line)

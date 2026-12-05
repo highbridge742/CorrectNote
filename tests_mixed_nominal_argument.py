@@ -8,7 +8,8 @@ import morphology as M
 @unittest.skipUnless(M.HAS_JANOME, 'requires native Janome dictionary')
 # 混ぜ書きの外来語（スくりーん）は、2026-11-09 から後段 _long_loan（keyslip_window.long_loan_line）が片仮名にする
 # （うに: 外来語は片仮名に）。この試験は入口（corrector）の名詞と依頼の範囲の決め方を見るので、その段だけ止める
-@patch.dict('os.environ', {'CN_KEYSLIP_LONG_LOAN': '0'})
+# 2026-11-25 からは後段 kana_kata_mix（平仮名まじりの外来語を片仮名に）も同じ働きをするので、それも止める（2026-12-05）
+@patch.dict('os.environ', {'CN_KEYSLIP_LONG_LOAN': '0', 'CN_KANA_KATA_MIX': '0'})
 class MixedNominalArgumentTests(unittest.TestCase):
     def correct(self, source, method='kana', decisions=None):
         import app

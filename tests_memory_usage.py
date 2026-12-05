@@ -100,14 +100,23 @@ class MemoryWorkerRetentionTests(unittest.TestCase):
                 app.root.run(app._memory_foreground_job)
                 worker.close.assert_not_called()
                 self.assertIsNotNone(app._memory_foreground_job)
+        # 段取りが残っているだけ（子への頼みは無い）の時: 2026-11-30 に決まりが変わった（R-20261130-11・取りまとめ 11-30 01:11Z・
+        # うにさん 11-01「10分で閉じる」の範囲。うにさんのアプリで子が1時間以上 CPU 0 のまま閉じなかった）。今は頼みが無ければ
+        # 閉じ、次の頼みで作り直す。前の形（CN_RELEASE_STALLED=0）は段取りが残る間は閉じない。どちらも見る（2026-12-05）
         app, worker = owner()
         M.queue_release(app, 'foreground')
         app._foreground_analysis_pending.return_value = True
         app.root.run(app._memory_foreground_job)
-        worker.close.assert_not_called()
-        app._foreground_analysis_pending.return_value = False
-        app.root.run(app._memory_foreground_job)
         worker.close.assert_called_once()
+        with patch.dict('os.environ', {'CN_RELEASE_STALLED': '0'}):
+            app, worker = owner()
+            M.queue_release(app, 'foreground')
+            app._foreground_analysis_pending.return_value = True
+            app.root.run(app._memory_foreground_job)
+            worker.close.assert_not_called()
+            app._foreground_analysis_pending.return_value = False
+            app.root.run(app._memory_foreground_job)
+            worker.close.assert_called_once()
 
     def test_unapplied_quick_value_timers_and_f2_are_retained(self):
         for name, value in (('_quick_job', {'value': {'results': []}}),
