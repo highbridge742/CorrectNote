@@ -49,7 +49,9 @@ def child():
                 and a._analyze_text == a.editor_source_text()
                 and a._analyze_pos >= len(a._analyze_todo)
                 and a._analyze_dependencies == analysis_worker.state_key(a)
-                and a._analyze_work == work.token(a))
+                and a._analyze_work == work.token(a)
+                # 分割の表示でタブを切り替えた後、右の補正欄を後から描く予約（split_right_later）が済むまで（2026-12-05）
+                and getattr(a, '_right_later_job', None) is None)
     with patch.object(app, 'GlobalHotkeys', return_value=Mock()), \
             patch.object(app.CorrectNoteApp, '_learn_now', lambda *args: None):
         try:
@@ -265,7 +267,11 @@ def child():
             assert a.result_view.get('1.0','1.end')=='40'
             open_new('40+0')
             assert a.result_view.get('1.0','1.end')=='四十+0', 'Calculated display units leaked into a plain identical tab'
-            a._switch_tab(calculated);until(done)
+            # GitHub の机では、右の補正欄を後から描く予約（split_right_later）が入力の列を待って後に回り、done() が済んだ時は
+            # まだ前のタブの字（四十+0）だった（2026-12-05・R-20261205-04）。入力が待っている形を作り、右を描き終わるまで待つ
+            import split_right_later
+            with patch.object(split_right_later,'input_waiting',lambda:True):
+                a._switch_tab(calculated);until(done)
             assert a.result_view.get('1.0','1.end')=='40'
             a._switch_tab(ordinary);until(done)
             assert a.result_view.get('1.0','1.end')=='四十+0'
