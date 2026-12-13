@@ -120,9 +120,162 @@ def _covers(app):
     return got
 
 
+def early_on(environ=None):
+    """板・画を、左の本文を入れ替える前に置いて描き終えるか（2026-12-08 うにさん「オンにしても、補正欄が空欄になってから、
+    タブ移動前の文字がまず出る」）。前は左を入れ替えた後（_render_corrected の頭）で板・画を place していたが、place が窓に
+    出るのは Tk の手の空いた時の、左の描き直しの後だった。写しの記録（本物の session の写し）: 切り替えから板が出るまで
+    50〜140ms、その間の右は前のタブの字のまま（左は新しいタブ）。今は左を入れ替える前に置いて update_idletasks で描き終え、
+    そのまま左を入れ替える。CN_RIGHT_COVER_EARLY=0 で前の形。"""
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_RIGHT_COVER_EARLY') != '0'
+
+
+def leave(app, index):
+    """_switch_tab の中、今のタブを控えた後（_capture_session の後）・左を入れ替える前に呼ぶ。板を右の上に置いて（絵の
+    あるテーマでは欄の窓を透明にして）、この場で描き終える（early_on）。
+    離れるタブの補正欄の画を取って戻った時に見せる試し（CN_RIGHT_SHOT・パレット「タブ移動で補正欄の画を見せる（試し）」）
+    は外した（2026-12-08 うにさんがカードで「外す」: 裏に絵のあるテーマでは撮れるのが欄の字だけで後ろの絵が写らず、
+    効かなかった）。控え main_before\split_right_later.py.before_drop_rightshot_20261208・widget_shot は tools_local\_unused へ。"""
+    app._right_later_early = False
+    try:
+        if not (early_on() and on() and blank_on()) or app._layout_is_unified():
+            return
+        tab = app.session.tabs[index]
+    except Exception:
+        return
+    cover(app)
+    app._right_later_early = True
+    try:
+        app.root.update_idletasks()     # 板を窓に出して描く（左はまだ前のタブ: 右だけ先に隠れる）
+    except Exception:
+        pass
+
+
+def after_load(app):
+    """_switch_tab の左の入れ替えの後: 早めに置いた板を、右の作り直しが後へ回らなかった時は外す（取り残さない）。"""
+    early = getattr(app, '_right_later_early', False)
+    app._right_later_early = False
+    if early and not pending(app):
+        uncover(app)
+
+
+def paper_on(environ=None):
+    """絵のあるテーマ（appearance.Paper）で、補正欄を隠す間は欄の窓そのものを透明にするか（2026-12-08 うにさん「オフの時は
+    こうです。タブ移動前の文字が見える」「オンにするとこうです。重なった文字は…」・画像）。絵のあるテーマの補正欄は、
+    地の色を透かす窓（WS_EX_LAYERED・paper_window.show_through）で、すぐ後ろの絵の Canvas は兄弟の上にも描く
+    （WS_CLIPSIBLINGS を外す）。そのため上に置いた板・画は欄の字を隠せず、前のタブの字が見え、画とも重なって2重に見えた。
+    今は隠す間だけ欄の窓の不透明度を 0 にして（後ろの絵が見える）、外す時は作り直した字を描き終えてから戻す。
+    （画の試しはこれが理由で外した・leave の説明）。CN_RIGHT_COVER_PAPER=0 で前の形。"""
+    environ = os.environ if environ is None else environ
+    return environ.get('CN_RIGHT_COVER_PAPER') != '0'
+
+
+_LWA_COLORKEY, _LWA_ALPHA, _WS_EX_LAYERED, _GWL_EXSTYLE = 1, 2, 0x00080000, -20
+PAPER_BACK_LIMIT_MS = 2000
+
+
+def _user32():
+    import sys
+    if sys.platform != 'win32':
+        return None
+    import ctypes
+    from ctypes import wintypes as wt
+    u = ctypes.WinDLL('user32', use_last_error=True)
+    u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+    u.GetWindowLongPtrW.argtypes = (wt.HWND, ctypes.c_int)
+    u.GetLayeredWindowAttributes.restype = wt.BOOL
+    u.GetLayeredWindowAttributes.argtypes = (wt.HWND, ctypes.POINTER(wt.COLORREF), ctypes.POINTER(ctypes.c_ubyte),
+                                             ctypes.POINTER(wt.DWORD))
+    u.SetLayeredWindowAttributes.restype = wt.BOOL
+    u.SetLayeredWindowAttributes.argtypes = (wt.HWND, wt.COLORREF, ctypes.c_ubyte, wt.DWORD)
+    return u
+
+
+def layered(widget):
+    """その欄の窓が地の色を透かす形（絵のあるテーマ）か。透かしの設定 (key, alpha, flags) を返す。違えば None。"""
+    try:
+        u = _user32()
+        if u is None:
+            return None
+        hwnd = int(widget.winfo_id())
+        if not u.GetWindowLongPtrW(hwnd, _GWL_EXSTYLE) & _WS_EX_LAYERED:
+            return None
+        import ctypes
+        from ctypes import wintypes as wt
+        key, alpha, flags = wt.COLORREF(), ctypes.c_ubyte(), wt.DWORD()
+        if not u.GetLayeredWindowAttributes(hwnd, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags)):
+            return None
+        return int(key.value), int(alpha.value), int(flags.value)
+    except Exception:
+        return None
+
+
+def _hide_paper(app):
+    """絵のあるテーマの補正欄を、窓ごと透明にする（後ろの絵が見える）。もう透明にしてあれば何もしない。"""
+    app._right_later_paper_gen = getattr(app, '_right_later_paper_gen', 0) + 1      # 待っている戻しを無効に
+    if getattr(app, '_right_later_paper', None) is not None or not paper_on():
+        return
+    view = getattr(app, 'result_view', None)
+    got = None if view is None else layered(view)
+    if got is None:
+        return
+    key, alpha, flags = got
+    try:
+        if _user32().SetLayeredWindowAttributes(int(view.winfo_id()), key, 0, flags | _LWA_ALPHA):
+            app._right_later_paper = (int(view.winfo_id()), key, alpha, flags)
+    except Exception:
+        pass
+
+
+def _show_paper(app):
+    """透明にした補正欄を戻す。作り直した字を Tk が描き終えた後（手の空いた時）に戻す（先に戻すと、窓に残った前のタブの
+    字が一瞬見える）。"""
+    saved = getattr(app, '_right_later_paper', None)
+    if saved is None:
+        return
+    gen = getattr(app, '_right_later_paper_gen', 0)
+
+    def back():
+        if getattr(app, '_right_later_paper_gen', 0) != gen or getattr(app, '_right_later_paper', None) is not saved:
+            return          # また隠した（続けてタブを替えた）
+        try:
+            app.root.update_idletasks()     # 作り直した字を描き終える
+        except Exception:
+            pass
+        if getattr(app, '_right_later_paper_gen', 0) != gen:
+            return
+        restore_paper(app)
+    def surely():           # 手の空く時が来ないままでも、欄を透明のままにしない
+        if getattr(app, '_right_later_paper_gen', 0) == gen and getattr(app, '_right_later_paper', None) is saved:
+            restore_paper(app)
+    try:
+        app.root.after_idle(back)
+        app.root.after(PAPER_BACK_LIMIT_MS, surely)
+    except Exception:
+        restore_paper(app)
+
+
+def restore_paper(app):
+    """補正欄の透かしの設定を、隠す前に戻す（すぐに）。"""
+    saved = getattr(app, '_right_later_paper', None)
+    app._right_later_paper = None
+    if saved is None:
+        return
+    hwnd, key, alpha, flags = saved
+    try:
+        view = getattr(app, 'result_view', None)
+        now = None if view is None or int(view.winfo_id()) != hwnd else layered(view)
+        if now is None or not (now[2] & _LWA_ALPHA and now[1] == 0):
+            return          # その間にテーマが替わって透かしが設定し直された（そちらが正しい）
+        _user32().SetLayeredWindowAttributes(hwnd, now[0], alpha, flags)
+    except Exception:
+        pass
+
+
 def cover(app):
     if not blank_on():
         return
+    _hide_paper(app)        # 絵のあるテーマ: 欄の窓そのものを透明に（上に置いた板では字が隠れない）
     for w, board in _covers(app):
         try:
             board.configure(bg=str(w.cget('bg')))
@@ -130,9 +283,12 @@ def cover(app):
             board.lift(w)
         except Exception:
             pass
+    app._right_later_showing = 'board'
 
 
 def uncover(app):
+    app._right_later_showing = None
+    _show_paper(app)
     for _w, board in getattr(app, '_right_later_covers', None) or ():
         try:
             board.place_forget()
@@ -156,7 +312,9 @@ def take(app):
             except Exception:
                 app._right_later_job = None
                 return False
-            cover(app)
+            if not getattr(app, '_right_later_early', False):
+                cover(app)          # 早めに置いていない時（CN_RIGHT_COVER_EARLY=0 など）
+        app._right_later_early = False
         return True
     cancel(app)
     return False

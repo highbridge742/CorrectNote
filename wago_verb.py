@@ -24,6 +24,8 @@ COMMON = 470
 _KANA_VERBS = {'ある', 'いる', 'する', 'なる', 'できる', 'いたす', 'くださる', 'もらう', 'くれる', 'あげる', 'おく',
                'しまう', 'みる', 'いう', 'やる', 'おる', 'ござる', 'いらっしゃる', 'おっしゃる', 'なさる', 'まいる',
                'いただく', 'さしあげる', 'もうす', 'おいでになる'}
+# 本動詞としても かなで書くのが普通の動詞（有る・居る・成る）。_KANA_VERBS には補助の使い方だけ かなの動詞（置く・見る）も入る
+_KANA_MAIN_VERBS = frozenset(('ある', 'いる', 'する', 'なる', 'できる', 'おる', 'ござる'))
 _AUX_BEFORE = ('て', 'で')
 _VERB_ONLY_NEXT = ('まし', 'ます', 'ませ', 'ましょ', 'て', 'た', 'たい')
 
@@ -269,6 +271,10 @@ def _noun_renyou(run):
             b = _base(pick)
             if not b or b in _KANA_VERBS:
                 continue
+            # 音便の形（泣い・買っ・読ん）は連用形の名詞化にならない（泣き・買い・読み）。CN_WAGO_VERB_ONBIN=0 で前のまま
+            if (os.environ.get('CN_WAGO_VERB_ONBIN') != '0'
+                    and (pick[-1] in 'っん' or (pick[-1] == 'い' and b[-1] in 'くぐ'))):
+                continue
             return (s, e, pick)
     return None
 
@@ -296,6 +302,32 @@ def _in_reverted(s, e, same, reverted):
             if pos >= e:
                 return True
     return pos >= e
+
+
+_ONBIN_OK = {('い', 'て'): 'く', ('い', 'た'): 'く', ('い', 'で'): 'ぐ', ('い', 'だ'): 'ぐ'}
+
+
+def _onbin_mismatch(pick, nxt):
+    """選んだ表記が五段の音便の形（泣い・買っ・読ん）で、すぐ後ろの て/で・た/だ と動詞の行が合わないか（泣い＋で は
+    泣いて の形にならない。い＋で は ぐ の動詞だけ・ん は で/だ だけ・っ は て/た だけ）。合わない表記は置かない
+    （2026-12-10 正しい文の紫の担当、作ったかなだけの正しい文 はしらないでね → はしら泣いでね）。
+    CN_WAGO_VERB_ONBIN=0 で前のまま"""
+    if os.environ.get('CN_WAGO_VERB_ONBIN') == '0' or not pick or nxt not in ('て', 'で', 'た', 'だ'):
+        return False
+    try:
+        b = _base(pick) or ''
+    except Exception:
+        return False
+    if not b or b[-1] not in 'うくぐすつぬぶむる':
+        return False
+    tail = pick[-1]
+    if tail == 'い' and b[-1] in 'くぐ' and not (b in ('行く', 'いく')):
+        return _ONBIN_OK.get((tail, nxt)) != b[-1]
+    if tail == 'ん' and b[-1] in 'ぬぶむ':
+        return nxt not in ('で', 'だ')
+    if tail == 'っ' and b[-1] in 'うつる':
+        return nxt not in ('て', 'た')
+    return False
 
 
 def repair_line(line, result):
@@ -433,6 +465,12 @@ def repair_line(line, result):
                     kk == len(words) and j < len(done) and _kanji(done[j]))
                 if kk > k + 1 and noun_next and words[kk - 1][1] in ('た', 'だ', 'ない', 'ぬ'):
                     no_obj = False
+            # 動詞のすぐ前が助詞を挟まない名詞（おみやげ｜かって）なら、を・が の抜けた話し言葉で、目的語が無いとは
+            # 決めない（2026-12-10 正しい文の紫の担当、作ったかなだけの正しい文 おみやげかってきたよ → 勝って）。
+            # CN_WAGO_VERB_BARE_NOUN=0 で前のまま
+            if (no_obj and before is not None and before[2] == '名詞' and before[4] == s
+                    and os.environ.get('CN_WAGO_VERB_BARE_NOUN') != '0'):
+                no_obj = False
             pick = choose(rd, pn, pp, no_object=no_obj,
                           base_rank=reverted is not None and os.environ.get('CN_WAGO_VERB_REVERTED_BASE') != '0')
             if end_noun and not _LAST_BY_FRAME[0]:
@@ -451,6 +489,18 @@ def repair_line(line, result):
                 import ime_reconvert as _R
                 if noun_rival(run, s - i, e - i, _R._rank(pick)):
                     pick = None
+            if pick and _onbin_mismatch(pick, done[e:e + 1]):
+                pick = None
+            # 選んだ表記の基本形が かなで書く動詞（有る＝ある・成る＝なる）なら置かない。格子の切り方（あれ｜ばいく）で
+            # かなの動詞の読みが別の動詞（荒れる）に読まれても、表記の候補の先頭が かなで書く動詞になる（2026-12-10 正しい文の
+            # 紫の担当、作った正しい文 きかいがあればいく → 有れば）。CN_WAGO_VERB_PICK_KANA_BASE=0 で前のまま
+            if pick and os.environ.get('CN_WAGO_VERB_PICK_KANA_BASE') != '0':
+                try:
+                    _pb = _base(pick)
+                    if _pb and _hira_base(_pb, pick) in _KANA_MAIN_VERBS:
+                        pick = None
+                except Exception:
+                    pass
             if pick and pick != rd:
                 reps.append((s, e, pick))
             prev.append((face, rd, pos, s, e))

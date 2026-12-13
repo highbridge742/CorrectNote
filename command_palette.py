@@ -58,15 +58,29 @@ COMMANDS = (
          forms=('ウインドウを右のモニターに移動', '右のモニター', 'right monitor')),
     dict(key='monitor_left', name='ウインドウを左のモニターに移動',
          forms=('ウインドウを左のモニターに移動', '左のモニター', 'left monitor')),
-    dict(key='row_state', name='デバッグ：行の状態',
+    dict(key='row_state', name='デバッグ：行の状態', dev=True,
          forms=('デバッグ：行の状態', 'デバッグ 行の状態', 'debug 行の状態', '行の状態')),
     dict(key='typing_check', name='デバッグ：タイピング検査',
          forms=('デバッグ：タイピング検査', 'デバッグ タイピング検査', 'debug タイピング検査', 'タイピング検査')),
     # 絵文字の色の重ねの描き直しを減らす試し（2026-12-02 うにさん・emoji_color.toggle_less_repaint・再起動せずに切り替わる）
-    dict(key='emoji_less_repaint', name='絵文字の描き直しを減らす（試し）',
+    dict(key='emoji_less_repaint', name='絵文字の描き直しを減らす（試し）', dev=True,
          forms=('絵文字の描き直しを減らす（試し）', '絵文字の描き直しを減らす', '絵文字の描き直し', 'emoji repaint')),
 )
 BY_KEY = {c['key']: c for c in COMMANDS}
+
+
+def shown_commands(environ=None, frozen=None):
+    """出すコマンド。dev=True（試し・開発の道具）は開発版（.py で動かす時）だけ（2026-12-13 うにさん「パレットの、試しメニューも
+    リリースには入らない想定」）。EXE（Store 版を含む）では出さない。CN_PALETTE_DEV=1 ならどこでも出す、=0 ならどこでも出さない。
+    試験: tests_palette_release_20261213"""
+    import sys
+    environ = os.environ if environ is None else environ
+    value = environ.get('CN_PALETTE_DEV')
+    if value in ('0', '1'):
+        dev = value == '1'
+    else:
+        dev = not (bool(getattr(sys, 'frozen', False)) if frozen is None else frozen)
+    return [c for c in COMMANDS if dev or not c.get('dev')]
 
 
 def norm(text):
@@ -89,7 +103,7 @@ def parse(text):
     if not t:
         return None
     best = None
-    for command in COMMANDS:
+    for command in shown_commands():
         for form in command['forms']:
             f = norm(form)
             if command.get('arg'):
@@ -161,7 +175,7 @@ def tab_names(app):
 def all_rows(app):
     """入力欄が空の時のプルダウン（タブ移動はタブの数だけ）。"""
     rows = []
-    for command in COMMANDS:
+    for command in shown_commands():
         keys = shortcut(app, command)
         if command['key'] == 'tab':
             for i, name in enumerate(tab_names(app)):

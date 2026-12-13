@@ -90,6 +90,7 @@
 戻り値の形は `loanword.find_miskeyed_english` と同じ
 `[(開始, 終了, 直した表記), ...]`。
 """
+import os
 import re
 
 _WORD_RE = re.compile(r'[A-Za-z]+')
@@ -1119,6 +1120,15 @@ def _english_context(line, s, e, key, store):
               if not (m.start() == s and m.end() == e)]
     known = [w for w in others
              if (len(w) >= 2 or w == 'I') and _known(w.lower(), store)]
+    # 英語の使われやすさが0の語（Mann・Frau: 辞書の名前の表にだけ在る）は英文の証にしない。ドイツ語の
+    # `der Mann, eine Frau` の eine を wine に直していた（2026-12-09 補正担当）。CN_EN_CONTEXT_ZIPF=0 で前のまま
+    if known and os.environ.get('CN_EN_CONTEXT_ZIPF') != '0':
+        try:
+            import en_typo as _T
+            if _T.available():
+                known = [w for w in known if w == 'I' or _T.zipf(w.lower()) > 0]
+        except Exception:
+            pass
     strong = any(w != 'I' and not _romaji_like(w.lower()) for w in known)
     if _romaji_like(key):
         if _reads_as_japanese(key, store):

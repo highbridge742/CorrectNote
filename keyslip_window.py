@@ -681,6 +681,25 @@ def _cores(text, tokens, odd=()):
             while j < n and tokens[j].pos == '助動詞' and _is_hira(tokens[j].surface):
                 j += 1
             chain.add((k - 1, j))
+    # 11. 漢字1字の名詞に、助詞を挟まずひらがなの自立の動詞が続く所（手｜ゆだっ｜て: つ の所で隣の ゆ）。名詞と動詞が
+    #     1語の動詞（手伝う）の切れ目に見える跡。動詞が身近な動詞（手｜いれる）なら見ない。名詞と動詞の並び（助動詞まで）を
+    #     窓にする。2026-12-05 既定オフ（CN_KEYSLIP_NOUN_KANA_VERB=1 で見る）: 写しの全タブで正しい文2行を書き換えた
+    #     （名詞＋身近な平仮名の動詞）うえ、bench の狙いの行も直らなかった
+    if os.environ.get('CN_KEYSLIP_NOUN_KANA_VERB') == '1':
+        for k in range(1, n):
+            p, t = tokens[k - 1], tokens[k]
+            # 名詞は ふつうの名詞（数え方の接尾・代名詞は除く: 一束｜ください・何｜やって）、前に接頭詞が無い（お暇｜いたし）、
+            # 動詞は2字以上（水｜ぶ｜くれ の切れ端は除く）
+            if (p.pos == '名詞' and (p.pos_sub or '') == '一般' and len(p.surface) == 1 and _kanji(p.surface)
+                    and p.end == t.start and not (k >= 2 and tokens[k - 2].pos == '接頭詞')
+                    and t.pos == '動詞' and (t.pos_sub or '') == '自立' and _is_hira(t.surface) and len(t.surface) >= 2
+                    and not _common_verb(t.base_form)):
+                j = k + 1
+                while j < n and tokens[j].pos in ('助動詞',) and _is_hira(tokens[j].surface):
+                    j += 1
+                if j == k + 1 and j < n and tokens[j].surface in ('て', 'で') and tokens[j].pos == '助詞':
+                    j += 1       # 音便の形（ゆだっ）は て まで入れないと読みが語に組めない
+                cores.add((k - 1, j))
     # 5. 活用の決まりで続かない所（こみ｜れ: 受け身の れる は未然形の後）。
     #    その前後の助詞・記号までの語の並び
     for k in _grammar_breaks(tokens):
@@ -1428,7 +1447,7 @@ def propose(text, odd=()):
                         continue         # 前の動詞（いれ）は動詞のまま（はき｜どうじ → 破棄どうぞ にしない）
                     sc = c + RANK_W * rk + EDIT_W * w
                     if face not in cands or sc < cands[face][0]:
-                        cands[face] = (sc, c)
+                        cands[face] = (sc, c, bool(readings) and r != readings[0][0], r, v)
                     gained.add(v)
         if not cands:
             if isinstance(weak, tuple) and weak[0] == 'bad' and di + dj == 0 and odd_purple():
@@ -1492,12 +1511,79 @@ def propose(text, odd=()):
             continue
         face = ranked[0][0]
         rivals = [f for f, v in ranked[1:] if f != face]
-        sure = ((not rivals or cands_gap(ranked) >= FIX_MARGIN) and _core_kind(found, s, e) != 'mark'
+        # 一番の戻し方が、漢字の字の別の読み（品 を しな と読む）から作った形なら、IME がその読みで変換した証は
+        # 無いので直さず紫（2026-12-08 補正担当、束 two_same_word-27: ご本品 → ご本社）。CN_KSW_ALT_READ_PURPLE=0 で前のまま
+        alt_read = (len(ranked[0][1]) > 2 and ranked[0][1][2] and not _record(text, s, e)
+                    and os.environ.get('CN_KSW_ALT_READ_PURPLE') != '0')
+        # ただし窓の中に漢字2字以上の辞書の語（付加｜詞・連休）が在る時だけ。漢字1字の切れ端だけの窓（変｜所・の｜下）は、
+        # IME がその読みで1字ずつ当てた跡で、別の読みからの戻し（変所 → 返事・の下 → にした）が正しい（2026-12-08 写しアプリの
+        # 比べで 返事・にした が後戻り）。CN_KSW_ALT_READ_WORD=0 で前のまま（切れ端の窓でも紫）
+        alt_word = alt_cut = alt_read
+        if alt_read and os.environ.get('CN_KSW_ALT_READ_WORD') != '0':
+            src_w, p = text[s:e], 0
+            while p < min(len(src_w), len(face)) and src_w[p] == face[p]:
+                p += 1
+            q = 0
+            while q < min(len(src_w), len(face)) - p and src_w[-1 - q] == face[-1 - q]:
+                q += 1
+            alt_word = _has_kanji_word(tokens, s + p, e - q)
+            alt_read = alt_word or not _kanji_bits(tokens, s + p, e - q)
+            alt_cut = _cuts_word(tokens, s + p, e - q)
+        sure = ((not rivals or cands_gap(ranked) >= FIX_MARGIN) and _core_kind(found, s, e) != 'mark' and not alt_read
+                and not _same_read_face_swap(tokens, s, e, face, ranked[0][1])
                 and (s, e) not in swapped and not any(x < e and s < y for x, y in doubtful)
                 and not (rivals and _in_odd(odd, s, e) and cands_gap(ranked) < ODD_MARGIN))
+        # 紫を残すのは漢字2字以上の辞書の語が掛かる窓だけ（単価｜後に）。かなの切れ端だけの窓（一｜かけら）は前のまま
+        # 複合語の外しを通す（2026-12-09 束 d1052 一かけら の正しい文に紫）
+        # さらに、書き換える字が漢字2字以上の語の一部だけを切り、語の境を越える窓（単｜価後: 単価｜後）だけ。語の中の1字だけ
+        # （行｜移動 の 移）や語を丸ごと替える窓（付加詞・行以降）は、紫を残すと複合語の正しい文に紫が付き（行移動）、
+        # 紫の所の読み直しで別の語に替わる（付加詞 → 深い）（2026-12-09 写しアプリの比べ 861）。CN_KSW_ALT_READ_CUT=0 で前のまま
+        if (alt_read and alt_word and (alt_cut or os.environ.get('CN_KSW_ALT_READ_CUT') == '0')
+                and os.environ.get('CN_KSW_ALT_READ_KEEP') != '0'):
+            # 別の読みの戻しで直さなかった所は、1キーの戻しで行がはっきり良くなった所なので、複合語の紫の外し
+            # （_suffix_compound など）を通さず紫を残す（2026-12-08 写しアプリの比べ: 単価後に の紫が消えていた）。
+            # CN_KSW_ALT_READ_KEEP=0 で前のまま
+            best.append((s, e, None, text[s:e], 'alt'))
+            continue
         best.append((s, e, face if sure else None, text[s:e]))
     best += [m for m in rare if not any(x < m[1] and m[0] < y for x, y, *_ in best)]
     return _with_two(text, sorted(best), two)
+
+
+def _kanji_bits(tokens, s, e):
+    """[s, e) に掛かる語が、漢字1字の語か助詞だけか（変｜所・の｜下: IME が読みで1字ずつ当てた跡）。かなの切れ端
+    （虚｜えと・一｜い）が混じる窓は打ち違いの跡で、別の読みからの戻しは当てにならない（2026-12-09 補正担当、束
+    two_apart-151・181 で 一い → 初めて・虚えと → 教徒 の書き換え）。CN_KSW_ALT_READ_BITS=0 で見ない（いつも真）"""
+    import os
+    if os.environ.get('CN_KSW_ALT_READ_BITS') == '0':
+        return True
+    over = [t for t in tokens if t.start < max(e, s + 1) and s < t.end]
+    return bool(over) and all((len(t.surface) == 1 and _kanji(t.surface)) or getattr(t, 'pos', '') == '助詞'
+                              for t in over)
+
+
+def _cuts_word(tokens, s, e):
+    """[s, e) が漢字2字以上の語の一部だけを切り（語の始まりか終わりが窓の外）、しかも語の境を越えるか（単｜価後）。"""
+    over = [t for t in tokens if t.start < max(e, s + 1) and s < t.end]
+    if len(over) < 2:
+        return False
+    return any(len(t.surface) >= 2 and all(_kanji(c) for c in t.surface) and (t.start < s or t.end > e) for t in over)
+
+
+def _has_kanji_word(tokens, s, e):
+    """[s, e)（書き換える字）に掛かる、漢字2字以上の辞書の語（seed_japanese.is_unit）が在るか。"""
+    try:
+        import seed_japanese as _S
+    except Exception:
+        return True
+    for t in tokens:
+        if t.start < max(e, s + 1) and s < t.end and len(t.surface) >= 2 and all(_kanji(c) for c in t.surface):
+            try:
+                if _S.is_unit(t.surface) is True:
+                    return True
+            except Exception:
+                return True
+    return False
 
 
 def _with_two(text, marks, two):
@@ -1715,6 +1801,45 @@ def _core_kind(found, s, e):
     return None
 
 
+def _same_read_face_swap(tokens, s, e, face, info):
+    """1キーの戻しが、打ち違いの外（戻す前と後で読みが同じ所）の打った漢字の語まで同じ読みの別の字に替えた形か
+    （大正例 → 対象性: れ→せ の戻しのほかに 大正 を 対象 に替えた。読みの戻しと同音の字の替えの重ねで、確かめが無い）。
+    そうなら直さず紫（2026-12-10 補正担当、同音異義語の担当の見つけ）。CN_KSW_SAME_READ_FACE=0 で前のまま。"""
+    if os.environ.get('CN_KSW_SAME_READ_FACE') == '0' or len(info) < 5:
+        return False
+    r, v = info[3], info[4]
+    if not r or not v or r == v:
+        return False
+    p = 0
+    while p < min(len(r), len(v)) and r[p] == v[p]:
+        p += 1
+    q = 0
+    while q < min(len(r), len(v)) - p and r[-1 - q] == v[-1 - q]:
+        q += 1
+    toks = [t for t in tokens if s <= t.start and t.end <= e]
+    if not toks or toks[0].start != s or toks[-1].end != e:
+        return False
+    rd = [(_hira(t.reading) if getattr(t, 'has_reading', False) and t.reading else t.surface) for t in toks]
+    k = 0
+    for t, x in zip(toks, rd):
+        k += len(x)
+        if k > p:
+            break
+        if (len(t.surface) >= 2 and all(_kanji(c) for c in t.surface)
+                and face[t.start - s:t.end - s] != t.surface):
+            return True
+    k = 0
+    for t, x in zip(reversed(toks), reversed(rd)):
+        k += len(x)
+        if k > q:
+            break
+        n = len(face) - (e - t.start)
+        if (len(t.surface) >= 2 and all(_kanji(c) for c in t.surface)
+                and (n < 0 or face[n:n + len(t.surface)] != t.surface)):
+            return True
+    return False
+
+
 def cands_gap(ranked):
     return ranked[1][1][0] - ranked[0][1][0] if len(ranked) > 1 else 1e9
 
@@ -1806,6 +1931,31 @@ def _to_rarer(src, face):
     except Exception:
         return False
     return rs <= FAMILIAR and rf > rs
+
+
+def _head_word_rarer(src, face):
+    """打ち違いと見た所が 辞書の2字以上の漢字の名詞＋漢字1字の接尾（副詞＋句）で、戻した漢字の語（福徳）が頭の名詞より
+    珍しい。頭の名詞は打った人が選んだ語として身近さで勝っていて、接尾を付けた用語を、より珍しい1語に替える根拠にならない
+    （2026-12-06 補正担当、写しのタブの正しい文）。CN_KEYSLIP_HEAD_RARER=0 で前のまま。"""
+    if os.environ.get('CN_KEYSLIP_HEAD_RARER') == '0' or not src or not face:
+        return False
+    if not all(_kanji(c) for c in src + face):
+        return False
+    try:
+        import morphology
+        toks = list(morphology.tokenize(src))
+    except Exception:
+        return False
+    if len(toks) != 2:
+        return False
+    a, b = toks
+    if not (len(a.surface) >= 2 and a.pos == '名詞' and a.has_reading and len(b.surface) == 1
+            and (b.pos_sub or '').startswith('接尾')):
+        return False
+    try:
+        return _rank(face) > _rank(a.surface)
+    except Exception:
+        return False
 
 
 def _time_head(done, s, e):
@@ -1908,6 +2058,36 @@ def _common_word_compound(text, s, e):
             and all(_rank(t.surface) <= COMPOUND_FIX_COMMON for t in longs))
 
 
+def _head_suffix_compound(text, s, e):
+    """直そうとする所が、漢字2字以上の辞書の名詞＋接尾の名詞（神話｜性・大正｜例 ではなく 神話｜性 のような 語＋性・的・化）
+    ちょうどの並びか。頭の語は IME が読みどおりに変換した語で、接尾で作る語は語の作りどおり。1キーの戻しで丸ごと別の語
+    （申請）に書き換えない（2026-12-10 補正担当、同音異義語(2) の見つけ: 神話性が高い → 申請が高い）。
+    接尾は 接尾:一般（性・的・化）だけ。時・数の接尾（下記｜中）は打ち違いの跡になりうる（ご下記中→ご確認、束 hand_shift-11）。
+    CN_KEYSLIP_HEAD_SUFFIX=0 で前のまま。"""
+    if os.environ.get('CN_KEYSLIP_HEAD_SUFFIX') == '0':
+        return False
+    try:
+        from morphology import tokenize
+        toks = [t for t in tokenize(text) if t.start < e and s < t.end]
+    except Exception:
+        return False
+    if len(toks) != 2 or toks[0].start != s or toks[-1].end != e:
+        return False
+    h, x = toks
+    if os.environ.get('CN_KEYSLIP_HEAD_SUFFIX_COMMON') != '0':
+        # 頭の語は単独でもよく使う語（神話）に限る。単独ではまず使わない語（切磋）＋接尾は打ち違いの跡になりうる
+        # （2026-12-12 写し比べ 880: 切磋名 → 説明 を止めていた。CN_KEYSLIP_HEAD_SUFFIX_COMMON=0 で前のまま）
+        try:
+            import ime_reconvert
+            if ime_reconvert._rank(h.surface) >= 800:
+                return False
+        except Exception:
+            pass
+    return (h.pos == '名詞' and h.has_reading and len(h.surface) >= 2 and all(_kanji(c) for c in h.surface)
+            and not str(h.pos_sub or '').startswith(('固有名詞', '接尾', '数'))
+            and x.pos == '名詞' and str(x.pos_sub or '') == '接尾:一般' and all(_kanji(c) for c in x.surface))
+
+
 def _word_compound(text, s, e):
     """紫に足す所が、ちょうど辞書の語の並び（名詞・接頭・接尾）で、1字の漢字の語が2つ続く所が無いなら足さない。
     隣のキーの打ち違いで読みが辞書に無くなると、IME は1字ずつの漢字に分けて変換する（寺木升・素管・段代）。
@@ -1949,16 +2129,93 @@ def _typed_as_kana(line, done, s, e):
     return False
 
 
+def _jm_compound(text, s, e):
+    """直す・紫にする所を含む漢字の語の続き（名詞・接頭詞の並び）が、まるごと JMdict の名詞に1語として在る（医院長）。
+    辞書に在る3字以上の語は IME がそのまま出した語で、1キーの打ち違いの跡ではないので、部品を消したり替えたりしない
+    （医院長 → 院長 にして、戻した紫から 委員長 にしていた・2026-12-10 正しい文(2)、同音異義語(2) の作り文）。
+    CN_KEYSLIP_JM_COMPOUND=0 で前のまま。"""
+    if os.environ.get('CN_KEYSLIP_JM_COMPOUND') == '0':
+        return False
+    try:
+        from morphology import tokenize
+        import context_skeleton
+        toks = list(tokenize(text))
+        jm = context_skeleton._jm_nouns()
+    except Exception:
+        return False
+    if not jm:
+        return False
+    ok = [t.pos in ('名詞', '接頭詞') and t.surface and all(_kanji(c) for c in t.surface) for t in toks]
+    for i, t in enumerate(toks):
+        if not ok[i] or (i and ok[i - 1] and toks[i - 1].end == t.start):
+            continue
+        j = i
+        while j + 1 < len(toks) and ok[j + 1] and toks[j + 1].start == toks[j].end:
+            j += 1
+        a, b = t.start, toks[j].end
+        if a <= s and e <= b and j > i:
+            whole = text[a:b]
+            return len(whole) >= 3 and whole in jm
+    return False
+
+
+def _homophone_run(text, s, e):
+    """直す所を含む漢字の語の続き（名詞・接頭詞の並び、2字以上）の読みに、同じ読みの別の漢字の語が辞書に在る
+    （酵素｜審 こうそしん → 控訴審）。打った読みのまま IME が選び違えた形で説明が付くので、1キーを消したり替えたり
+    した語（更新）に決めない。直しはやめて紫だけにする（2026-12-10 正しい文(2)、同音異義語(2) の作り文
+    酵素審で争う → 更新 にしていた）。CN_KEYSLIP_HOMOPHONE_RUN=0 で前のまま。"""
+    if os.environ.get('CN_KEYSLIP_HOMOPHONE_RUN') == '0':
+        return False
+    try:
+        from morphology import tokenize
+        import corrector
+        toks = list(tokenize(text))
+    except Exception:
+        return False
+    ok = [t.pos in ('名詞', '接頭詞') and t.has_reading and t.surface and all(_kanji(c) for c in t.surface)
+          for t in toks]
+    for i, t in enumerate(toks):
+        if not ok[i] or (i and ok[i - 1] and toks[i - 1].end == t.start):
+            continue
+        j = i
+        while j + 1 < len(toks) and ok[j + 1] and toks[j + 1].start == toks[j].end:
+            j += 1
+        a, b = t.start, toks[j].end
+        if not (a <= s and e <= b):
+            continue
+        whole = text[a:b]
+        if len(whole) < 2:
+            return False
+        # IME の選び違いなら、書いた並びに IME が出した2字以上の語が在る（酵素｜審）。1字ずつの切れ（変｜度）は
+        # 選び違いの跡ではない（2026-12-12 写し比べ 880: 変度を → 返事を を紫にしていた。CN_KEYSLIP_HOMOPHONE_RUN_WORD=0 で前のまま）
+        if os.environ.get('CN_KEYSLIP_HOMOPHONE_RUN_WORD') != '0' and not any(
+                len(x.surface) >= 2 and x.pos == '名詞' for x in toks[i:j + 1]):
+            return False
+        rd = ''.join(x.reading or '' for x in toks[i:j + 1])
+        rd = rd.translate({c: c - 0x60 for c in range(0x30A1, 0x30F7)})
+        try:
+            faces = corrector.table_surfaces_for_reading(rd) or ()
+        except Exception:
+            return False
+        return any(f != whole and len(f) >= 2 and all(_kanji(c) for c in f) for f in faces)
+    return False
+
+
 def _apply(line, result, done, marks):
     out = dict(result)
     new = done
     details, odd_add, fixed = [], [], []
     for m in sorted(marks, key=lambda m: -m[0]):
         s, e, face, src = m[:4]
-        if face and (_to_rarer(src, face) or _whole_kana_noun(src, face) or _kana_suffix(src, face)):
+        if face and (_to_rarer(src, face) or _whole_kana_noun(src, face) or _kana_suffix(src, face)
+                     or _head_word_rarer(src, face)):
             continue
-        if face and _common_word_compound(done, s, e):
+        if face and (_common_word_compound(done, s, e) or _head_suffix_compound(done, s, e)):
             continue
+        if _jm_compound(done, s, e):
+            continue
+        if face and _homophone_run(done, s, e):
+            face = None
         if face:
             new = new[:s] + face + new[e:]
             details.append([src, face, m[4] if len(m) > 4 else 'かな入力の1キーの打ち違い'])
@@ -1966,7 +2223,8 @@ def _apply(line, result, done, marks):
         else:
             if any(x <= s and e <= y for x, y in _odd_in(out, line, done)):
                 continue
-            if _time_head(done, s, e) or _suffix_compound(done, s, e) or _word_compound(done, s, e):
+            alt = len(m) > 4 and m[4] == 'alt'
+            if not alt and (_time_head(done, s, e) or _suffix_compound(done, s, e) or _word_compound(done, s, e)):
                 continue
             if _typed_as_kana(line, done, s, e):
                 continue

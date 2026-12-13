@@ -102,6 +102,9 @@ class Rows(unittest.TestCase):
             self.assertIn(name, names)
         # 19番目の命令「絵文字の描き直しを減らす（試し）」（2026-12-02 うにさんが案B を「試す」を選んだ）
         self.assertIn('絵文字の描き直しを減らす（試し）', names)
+        # 「タブ移動で補正欄の画を見せる（試し）」は外した（2026-12-08 うにさんがカードで「外す」: 裏に絵のあるテーマでは
+        # 効かなかった）。一度足して20個になり、外して19個に戻った
+        self.assertNotIn('タブ移動で補正欄の画を見せる（試し）', names)
         self.assertEqual(len(rows), 3 + 19)
 
     def test_filter_prefix_first_then_part(self):
@@ -214,7 +217,7 @@ class Box(unittest.TestCase):
         labels = self.labels()
         self.assertIn('行番号でジャンプ', labels)
         self.assertIn('コマンドで実行', labels)
-        self.assertEqual(len(self.box.list_rows), 22)      # 命令が1つ増えた（絵文字の描き直しを減らす・2026-12-02）
+        self.assertEqual(len(self.box.list_rows), 22)      # 絵文字の描き直しを減らす（12-02）で1つ増えた。タブ移動で補正欄の画（12-08）は足して、うにさんの「外す」で外した
         self.assertGreater(self.box.listbox.winfo_rooty(), self.box.entry.winfo_rooty())   # 入力欄の下
         self.box.var.set('ル')
         self.root.update()

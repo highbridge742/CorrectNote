@@ -554,7 +554,7 @@ def is_functional_noun(token, dictionary_alternative=False):
 # 付かないときだけ試す（2026-11-06 うに「縮まった形が抜けていたなら同じようなパターンがあるかもしれない」:
 # きれいじゃない・出かけらんなかった・わかんない が正しい文なのに紫）。CN_POS_COLLOQ_RETRY=0 で前のまま
 _COLLOQ_RETRY = (('じゃな', 'ではな'), ('じゃあ', 'では'), ('じゃぁ', 'では'), ('らんな', 'られな'), ('んない', 'らない'), ('んなかった', 'らなかった'),
-                 ('ってて', 'っていて'), ('んでて', 'んでいて'), ('いてて', 'いていて'), ('いでて', 'いでいて'))
+                 ('いっか', 'いいか'), ('こらへん', 'このあたり'), ('ってて', 'っていて'), ('んでて', 'んでいて'), ('いてて', 'いていて'), ('いでて', 'いでいて'))
 
 
 # 数＋助数詞（いちじかん・なんじごろ・にじゅっぷん・さんかいめ）は、語の表に1語ずつは載らないが普通の語。
@@ -626,6 +626,144 @@ def explain_kana_run(run, *args, **kw):
     alt = run
     for a, b in _COLLOQ_RETRY:
         alt = alt.replace(a, b)
+    if alt != run and _explain_kana_run(alt, *args, **kw):
+        return True
+    if _explain_pronoun_plural(run, *args, **kw):
+        return True
+    if _explain_one_wago_noun(run, *args, **kw):
+        return True
+    if _explain_o_prefix_noun(run, *args, **kw):
+        return True
+    if _explain_clause_split(run, *args, **kw):
+        return True
+    return _explain_ge(run, *args, **kw)
+
+
+_CLAUSE_JOINS = ('から', 'ので', 'けど', 'けれど', 'のに')
+_SPLIT_BUSY = []
+
+
+def _explain_clause_split(run, *args, **kw):
+    """用言の言い切り＋接続助詞（から・ので・けど）で文が2つに分かれる並びは、解析が接続助詞と次の字を1語（つよい｜からき）
+    と読み違えることがある。接続助詞の後ろで分け、前は用言＋接続助詞で説明が付き、後ろも紫の無いかなの並びなら説明が付く
+    （2026-12-10 正しい文の担当、作った正しい文 かぜがつよいからきをつけて に紫）。CN_POS_CLAUSE_SPLIT=0 で前のまま"""
+    import os
+    if os.environ.get('CN_POS_CLAUSE_SPLIT') == '0' or not run or _SPLIT_BUSY:
+        return False
+    try:
+        from morphology import tokenize
+    except Exception:
+        return False
+    _SPLIT_BUSY.append(1)
+    try:
+        for w in _CLAUSE_JOINS:
+            p = run.find(w, 1)
+            while p > 0:
+                q = p + len(w)
+                head, rest = run[:q], run[q:]
+                if len(rest) >= 2:
+                    tk = [t for t in tokenize(head) if t.end == p]
+                    if (tk and tk[-1].pos in ('形容詞', '動詞', '助動詞') and _explain_kana_run(head, *args, **kw)
+                            and not odd_kana_spans(rest)):
+                        return True
+                p = run.find(w, p + 1)
+        return False
+    except Exception:
+        return False
+    finally:
+        _SPLIT_BUSY.pop()
+
+
+def _explain_o_prefix_noun(run, *args, **kw):
+    """お・ご＋語（おむかえ・おまつり・おでかけ）が、語の表に お・御・ご で始まる表記の名詞として在るなら、その所を
+    名詞（もの）と見て説明が付くか確かめる。解析が お＋動詞（むかえ）と切り、おむかえにいく・おまつりにいく に紫が付いて
+    いた（2026-12-10 正しい文の担当、作った正しい文 じゅくのおむかえよろしく）。表に在る お の語だけなので、余分に打った
+    お（おとても）は見ない。並びの頭か助詞の後ろの お だけ。CN_POS_O_PREFIX_NOUN=0 で前のまま"""
+    import os
+    if os.environ.get('CN_POS_O_PREFIX_NOUN') == '0' or not run or ('お' not in run and 'ご' not in run):
+        return False
+    try:
+        import reading_lattice as lat
+        lat.load()
+    except Exception:
+        return False
+    alt, k, hit = '', 0, False
+    while k < len(run):
+        if run[k] in 'おご' and (k == 0 or run[k - 1] in 'のをにがはもとでへや'):
+            m = next((m for m in range(len(run), k + 2, -1)
+                      if any(p == '名詞' and f[:1] in ('お', '御', 'ご') for f, _l, _r, _c, p in lat._table.get(run[k:m], ()))),
+                     None)
+            if m is not None:
+                alt += 'もの'
+                hit = True
+                k = m
+                continue
+        alt += run[k]
+        k += 1
+    return hit and _explain_kana_run(alt, *args, **kw)
+
+
+ONE_WAGO_RANK = 450   # 1字の和語の名詞（日・目・手・木・歯）の身近さ（ime_reconvert._rank）
+
+
+def _explain_one_wago_noun(run, *args, **kw):
+    """の＋1字＋助詞（ごみのひは・やすみのひは・ねこのめが）の1字が、身近な漢字1字の和語の名詞（日・目・手）の読みなら、
+    その所を名詞（もの）と見て説明が付くか確かめる。解析が1字を動詞（干る）と読み、正しい文に紫と書き換え（ゴミのびは）が
+    付いていた（2026-12-10 正しい文の担当、作った正しい文）。漢語の1字（市・家・話）は見ない。CN_POS_ONE_WAGO_NOUN=0 で前のまま"""
+    import os
+    if os.environ.get('CN_POS_ONE_WAGO_NOUN') == '0' or not run or len(run) < 3:
+        return False
+    try:
+        import reading_lattice as lat
+        import kana_lattice_place as K
+        import ime_reconvert as R
+        lat.load()
+    except Exception:
+        return False
+    alt, hit = '', False
+    k = 0
+    while k < len(run):
+        c = run[k]
+        if (0 < k < len(run) - 1 and run[k - 1] == 'の' and run[k + 1] in 'はがをにもでへと' and _is_hira(c)
+                and any(p == '名詞' and len(f) == 1 and _is_kanji(f) and K._wago_noun(f, c) and R._rank(f) <= ONE_WAGO_RANK
+                        for f, _l, _r, _c, p in lat._table.get(c, ()))):
+            alt += 'もの'
+            hit = True
+        else:
+            alt += c
+        k += 1
+    return hit and _explain_kana_run(alt, *args, **kw)
+
+
+# 人を指す代名詞（閉じた種類の語）と、それに付く複数の接尾。かなで書いた 代名詞＋ら・たち（かれら・ぼくら・きみたち・
+# おれたち）は、語の表に 代名詞＋接尾 の組が無いと説明が付かず、正しい文に紫が付いていた（例文 かれらは彼の両足を…・
+# 2026-12-10 正しい文の紫の担当(2)、ローマ字入力で回した例文の束）
+_PRONOUN_KANA = ('かのじょ', 'かれ', 'ぼく', 'おれ', 'きみ', 'わたし', 'あたし', 'あなた', 'おまえ', 'われ',
+                 'じぶん', 'あいつ', 'こいつ', 'そいつ', 'どいつ', 'やつ')
+_PLURAL_KANA = ('たち', 'ども', 'がた', 'ら')
+
+
+def _explain_pronoun_plural(run, *args, **kw):
+    """かなの 代名詞＋複数の接尾（かれら・ぼくら・きみたち）を、語の表に在る わたしたち に置き換えた形で説明が付けば
+    説明が付く。代名詞の前は並びの頭か助詞の後ろ（説明は置き換えた並び全体で確かめる）。CN_POS_PRONOUN_PLURAL=0 で前のまま"""
+    import os
+    import re
+    if os.environ.get('CN_POS_PRONOUN_PLURAL') == '0' or not run:
+        return False
+    alt = re.sub('(?:%s)(?:%s)' % ('|'.join(_PRONOUN_KANA), '|'.join(_PLURAL_KANA)), 'わたしたち', run)
+    return alt != run and _explain_kana_run(alt, *args, **kw)
+
+
+def _explain_ge(run, *args, **kw):
+    """用言の連用形・形容詞の語幹＋接尾の げ（寂し｜げ｜な・意味あり｜げ｜な・得意｜げ｜に）は、様子を言う そう と
+    同じ所に立ち、形容動詞の語尾が続く。げ を そう に置き換えた形で説明が付けば説明が付く（2026-12-10 正しい文の紫の
+    担当、作った正しい文 寂しげな影・意味ありげな笑み）。げ の後ろが な・に・だ・で・です か、並びの終わりの時だけ。
+    CN_POS_GE_SOU=0 で前のまま"""
+    import os
+    import re
+    if os.environ.get('CN_POS_GE_SOU') == '0' or 'げ' not in run:
+        return False
+    alt = re.sub('(?<=[ぁ-ゖ])げ(?=な|に|だ|で|$)', 'そう', run)
     return alt != run and _explain_kana_run(alt, *args, **kw)
 
 
@@ -3224,6 +3362,9 @@ def odd_kana_spans(line, dict_index=None, store=None, preserve_unknown_source=Tr
             from reading_segments import native_context_ranges
             ok=any(lo<=i0 and j<=hi for lo,hi in native_context_ranges(line))
         if not ok:
+            ok=(_te_prefix_context(line, i0, j, before, _is_word) or _particle_split_context(line, i0, j, before, _is_word)
+                or _one_noun_case_pair(line, i0, j, before, _is_word))
+        if not ok:
             # A fragment split after kanji can omit the actual preceding
             # coordination. This original syntax is not candidate meaning
             # evidence and does not remove independent anomaly rows.
@@ -3246,6 +3387,118 @@ def odd_kana_spans(line, dict_index=None, store=None, preserve_unknown_source=Tr
                 pending=split
             out.extend(pending)
     return out
+
+
+_TE_FINAL = ('ね', 'よ', 'よね', 'な', 'なあ', 'ねえ', 'ねー', 'なー')
+
+
+def _te_prefix_context(line, i0, j, before, is_word):
+    """かなの並びの頭が、名詞＋を＋動詞の て形 として原文の文脈で確かめられ（native_context_ranges が て形の所までを
+    覆う: てをあらって・きをつけて）、残りが文末の助詞（ね・よ）か、それだけで説明の付くかなの並び（かえってね）なら
+    説明が付く。行ぜんたいでは後ろの ね・続く動詞のせいで覆いが頭の2字だけになる（2026-12-10 正しい文の紫の担当、
+    作ったかなだけの正しい文 きをつけてかえってね・てをあらってね に紫）。残りは別に確かめるので、確かめた頭が
+    説明の無い尻尾を守ることはない。CN_PG_TE_PREFIX_CONTEXT=0 で前のまま"""
+    import os
+    if os.environ.get('CN_PG_TE_PREFIX_CONTEXT') == '0':
+        return False
+    from reading_segments import native_context_ranges
+    from morphology import tokenize
+    for k in range(i0 + 3, j):
+        if line[k - 1] not in 'てで':
+            continue
+        try:
+            if not any(lo <= i0 and hi == k for lo, hi in native_context_ranges(line[:k])):
+                continue
+            # 頭の終わりが動詞の て形 の て・で（接続助詞）の時だけ。格助詞の で（べっど｜で）は て形ではない
+            # （2026-12-10 作った正しい文 べっどでねてた が ベッドでもてた に替わった）
+            tk = [t for t in tokenize(line[i0:k]) if t.end == k - i0]
+            if not tk or tk[-1].pos != '助詞' or not str(tk[-1].pos_sub or '').startswith('接続助詞'):
+                continue
+        except Exception:
+            continue
+        rest = line[k:j]
+        if rest in _TE_FINAL:
+            return True
+        if len(rest) >= 3:
+            try:
+                if explain_kana_run(rest, before_kanji=before, is_word=is_word):
+                    return True
+            except Exception:
+                pass
+    return False
+
+
+def _particle_split_context(line, i0, j, before, is_word):
+    """かなの並びを 格助詞（に・で・へ・と・の・が）の後ろで2つに切り、前（くるまに・へやの）が原文の文脈で丸ごと
+    確かめられ（native_context_ranges が切り目までを覆う）、後ろ（きをつけて）も丸ごと確かめられる
+    （native_context_ranges か、上の て形の頭＋文末の助詞）なら説明が付く。行ぜんたいでは後ろの動詞まで覆いが
+    届かない（2026-12-10 正しい文の紫の担当、作ったかなだけの正しい文 くるまにきをつけて が 豆の楽をつけて に
+    書き換わっていた）。どちらの半分も別々に丸ごと確かめるので、確かめた半分が説明の無い所を守ることはない。
+    CN_PG_PARTICLE_SPLIT_CONTEXT=0 で前のまま"""
+    import os
+    if os.environ.get('CN_PG_PARTICLE_SPLIT_CONTEXT') == '0':
+        return False
+    from reading_segments import native_context_ranges
+
+    def whole(a, b):
+        part = line[a:b]
+        try:
+            if any(lo == 0 and hi == len(part) for lo, hi in native_context_ranges(part)):
+                return True
+        except Exception:
+            return False
+        return _te_prefix_context(part, 0, len(part), before, is_word)
+
+    for k in range(i0 + 3, j - 3):
+        if line[k - 1] not in 'にでへとのが':
+            continue
+        if whole(i0, k) and whole(k, j):
+            return True
+    return False
+
+
+def _one_noun_case_pair(line, i0, j, before, is_word):
+    """かなの並びが 1字の名詞＋が・を・に＋述語 で始まり（はがいたくて・ちがでてる・きがきいてる）、その名詞の漢字1字の
+    表記（歯・血・気）と 格助詞 と 述語の表記（痛い・出る・利く）の組が Tatoeba の組の表に在り、述語からの残りが
+    説明の付くかなの並びなら説明が付く。1字の名詞はどの かな にも在るので、名詞だけでは決めず、組の例を手がかりに
+    する（2026-12-10 正しい文の紫の担当、作ったかなだけの正しい文 はがいたくて・ちがでてる・きがきいてるね に紫）。
+    CN_PG_ONE_NOUN_CASE_PAIR=0 で前のまま"""
+    import os
+    if os.environ.get('CN_PG_ONE_NOUN_CASE_PAIR') == '0':
+        return False
+    run = line[i0:j]
+    if len(run) < 4 or run[1] not in 'がをに' or not ('ぁ' <= run[0] <= 'ゖ'):
+        return False
+    if i0 > 0 and _is_hira(line[i0 - 1]):
+        return False
+    rest = run[2:]
+    try:
+        import reading_lattice as lat
+        import kana_lattice_place as K
+        import wago_verb as W
+        from morphology import tokenize
+        lat.load()
+        nouns = {f for f, _l, _r, _c, p in lat._table.get(run[0], ()) if p == '名詞' and len(f) == 1 and '一' <= f <= '鿿'}
+        if not nouns:
+            return False
+        words = list(lat.best(rest).words)
+        if not words or words[0][2] not in ('動詞', '形容詞'):
+            return False
+        rd = words[0][1]
+        faces = {words[0][0]} | set(W._verb_faces(rd) or ())
+        bases = set()
+        for f in faces:
+            for probe in (f, f + 'て'):
+                tk = [t for t in tokenize(probe) if t.pos in ('動詞', '形容詞')]
+                if tk and tk[0].start == 0:
+                    bases.add(getattr(tk[0], 'base_form', '') or tk[0].surface)
+        if not any(K._tatoeba_pair(run[1], n, b) for n in nouns for b in bases if b):
+            return False
+        if explain_kana_run(rest, before_kanji=before, is_word=is_word):
+            return True
+        return not odd_kana_spans(rest)
+    except Exception:
+        return False
 
 
 def world_covered(text, dict_index):

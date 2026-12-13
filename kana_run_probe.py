@@ -84,6 +84,49 @@ def spots(line):
     return out
 
 
+def verb_spots(line):
+    """[(a, b, head_end)]: 行の頭か ひらがな以外の字の後ろから行の終わり（か句読点）までのひらがなの並びで、頭が2字以下の
+    名詞のすぐ後ろにひらがなの自立の動詞が続く（めい｜ちゅうす｜いる｜と・かい｜ぎし｜ました: 漢語のかなが割れた形）。
+    （2026-12-06 補正担当、うに タイピング検査: 文の中の かなの漢語＋する が割れて読まれ、直らず紫も付かなかった）。
+    CN_KANA_RUN_PROBE_VERB=0 で見ない"""
+    if os.environ.get('CN_KANA_RUN_PROBE_VERB') == '0':
+        return []
+    try:
+        from morphology import tokenize
+        toks = list(tokenize(line))
+    except Exception:
+        return []
+    out = []
+    k = 0
+    while k < len(line):
+        if not _hira(line[k]) or (k > 0 and _hira(line[k - 1])):
+            k += 1
+            continue
+        j = k
+        while j < len(line) and _hira(line[j]):
+            j += 1
+        k0, k = k, j
+        if j < len(line) and line[j] not in '。、！？!?，．,. 　':
+            continue
+        inner = [t for t in toks if k0 <= t.start and t.end <= j]
+        if not inner or inner[0].start != k0:
+            continue
+        # 頭の助詞（攻撃｜が｜めい…）は並びに入れない
+        while inner and inner[0].pos == '助詞':
+            inner = inner[1:]
+        if len(inner) < 2:
+            continue
+        k0 = inner[0].start
+        if j - k0 < 5:
+            continue
+        h, v = inner[0], inner[1]
+        if (h.pos != '名詞' or len(h.surface) > 2 or str(h.pos_sub or '').startswith(('代名詞', '接尾', '非自立', '数'))
+                or v.pos != '動詞' or str(v.pos_sub or '') != '自立' or v.start != h.end):
+            continue
+        out.append((k0, j, v.end))
+    return out
+
+
 def _drop_stale(result):
     """行が元のままなのに「直した後も…」（直しが在ったから付いた紫の理由）だけの紫は、途中の段が直して戻した跡なので
     外す（2026-11-23 補正担当: 写しのアプリで、直していない行の離れた所にこの紫だけが残っていた）。
@@ -118,7 +161,7 @@ def probe(line, result, call):
     odd = [tuple(x[:2]) for x in result.get('odd_spans') or ()]
     # 試す並びに掛かる紫が在る所は見ない（離れた所の紫はそのまま残す）
     sp = [(a, b) for a, b in spots(line) if not any(x < b + 1 and a < y for x, y in odd)]
-    if not sp:
+    if not sp and not verb_spots(line):
         return result
     new = line
     details = []
@@ -147,6 +190,44 @@ def probe(line, result, call):
         if not any(t.start == a for t in toks) or not any(t.end == e for t in toks):
             continue
         if any(not getattr(t, 'has_reading', True) for t in toks if t.start < e and a < t.end):
+            continue
+        new = cand
+        details.append([run, face, 'かな入力'])
+    # かなの漢語が割れて読まれた並び（verb_spots）: 並び全体を通し、頭から漢字の語が元の割れ目（動詞の終わり）まで届けば採る
+    for a, b, hv in sorted(verb_spots(line), reverse=True):
+        if new != line or any(x < b and a < y for x, y in odd):
+            continue
+        run = line[a:b]
+        _BUSY.append(1)
+        try:
+            r = call(run)
+        except Exception:
+            r = None
+        finally:
+            _BUSY.pop()
+        if not isinstance(r, dict) or r.get('odd_spans'):
+            continue
+        face = r.get('corrected') or run
+        if face == run or not face or not _kanji(face[0]):
+            continue
+        try:
+            from morphology import tokenize
+            ft = list(tokenize(face))
+        except Exception:
+            continue
+        if not ft or not all(_kanji(c) for c in ft[0].surface) or len(ft[0].surface) < 2 or not ft[0].reading:
+            continue
+        # 頭の漢字の語の読みが、元の頭の名詞と動詞の境を越えて届く（めいちゅう ⊃ めい｜ちゅう）
+        rd = ''.join(chr(ord(c) - 0x60) if 'ァ' <= c <= 'ヶ' else c for c in ft[0].reading)
+        hl = list(tokenize(run))
+        if not hl or len(rd) <= len(hl[0].surface):
+            continue
+        cand = line[:a] + face + line[b:]
+        try:
+            toks = list(tokenize(cand))
+        except Exception:
+            continue
+        if any(not getattr(t, 'has_reading', True) for t in toks):
             continue
         new = cand
         details.append([run, face, 'かな入力'])

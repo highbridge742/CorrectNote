@@ -2036,7 +2036,12 @@ def is_odd_run(text, tokenize_fn, with_spans=False,
                 and not (prev_sf and kanji(prev_sf[-1])
                          and i > 0 and spans[i - 1][1] == a_s)
                 and text[a_s:b_e + 1] not in (_WORDS or ())
-                and text[a_s:b_e + 2] not in (_WORDS or ())):
+                and text[a_s:b_e + 2] not in (_WORDS or ())
+                # 話し言葉の「見して」（＝見せて）: 後ろが て で、前が の（名詞の後ろに動詞が来ない形）で
+                # なければ見ない（2026-12-06 うに: 設計を見して・単独の見して は自然、設計の見して は意味が
+                # 通らない）。CN_KX_TE_SPOKEN=0 で前のまま
+                and not (os.environ.get('CN_KX_TE_SPOKEN') != '0'
+                         and text[b_e:b_e + 1] == 'て' and prev_sf != 'の')):
             if not source_range_contains(a_s,b_e):
                 out.append((a_sf, b_sf, a_s, b_e) if with_spans
                            else (a_sf, b_sf))
@@ -3428,8 +3433,34 @@ def stray_katakana_letter_spans(text):
         elif not ('ぁ' <= nxt <= 'ゖ'):
             # 後ろが漢字なら記号の名前（イ形容詞とナ形容詞）のことがあるので見ない
             continue
+        if _katakana_letter_named(text, i):
+            continue
         out.append((i, i + 1))
     return out
+
+
+def _katakana_letter_named(text, i):
+    """カタカナ1字 text[i] が、格助詞・係助詞（が・は・を・も）の後ろで、行の最後か助詞（で・の・に・と・が・は・を・も）の
+    前に立つ（語尾がウ・語尾がウで終わる）。音や字を名指しした書き方で、打った読みの切れ端ではない（2026-12-07 補正担当、
+    写しのタブの正しい文）。CN_KATA_LETTER_NAMED=0 で前のまま"""
+    if os.environ.get('CN_KATA_LETTER_NAMED') == '0':
+        return False
+    nxt = text[i + 1] if i + 1 < len(text) else ''
+    if nxt and nxt not in 'でのにとがはをも':
+        return False
+    try:
+        from morphology import tokenize
+        toks = list(tokenize(text))
+    except Exception:
+        return False
+    p = next((t for t in toks if t.end == i), None)
+    if p is None or p.pos != '助詞' or p.surface not in ('が', 'は', 'を', 'も') or i - p.start != 1:
+        return False
+    if nxt:
+        q = next((t for t in toks if t.start == i + 1), None)
+        if q is None or q.pos != '助詞':
+            return False
+    return True
 
 
 def auxiliary_connection_mismatch(a,b,previous=None):

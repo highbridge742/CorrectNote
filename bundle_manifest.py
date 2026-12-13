@@ -129,6 +129,10 @@ ITEMS = (
     Item('everyday_kanji_extra.json', 'kanji_doubt:everyday_extra',
          'ふだん使う常用外の字（溜・嘘・噂）の語まで疑い、正しい文に紫や直しが出やすくなる',
          False),
+    # 稀の表に在るが、ふだんの文章で使う2字の漢語（2026-12-10・rare_everyday.py。AI が1語ずつ判定した表）。
+    Item('rare_everyday_judged.json', 'rare_everyday:words',
+         'ふだんの漢語（一語・補語・肝要・船首）にも IME の稀の語の紫が付き、正しい文に紫が出やすくなる',
+         False),
     # 候補の索引に持つ・持たない漢字だけの語（2026-11-13・dict_index.py。AI が日常の入力で判定した表）。
     Item('everyday_kango_judged.json', 'dict_index:judged_table',
          '候補に日常で使わない漢語（允可・掃蕩）が残り、費用で刈られた日常の語（樹海・草原）が候補に出ない',

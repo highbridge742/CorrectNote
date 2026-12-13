@@ -237,6 +237,18 @@ def named_identifier_ranges(line):
 
 
 @lru_cache(maxsize=_cache_size(4096))
+def _before_aside(line,pos):
+    """pos のすぐ前が閉じた括弧の注記（空白を挟んでもよい）なら、その注記の前の位置。"""
+    if __import__('os').environ.get('CN_LITERAL_GLOSS_SKIP_ASIDE')=='0':return None
+    k=pos
+    if k<=0 or line[k-1] not in ')）':return None
+    close=line[k-1];open_='(' if close==')' else '（'
+    j=line.rfind(open_,0,k-1)
+    if j<0 or (k-1)-j>60 or any(c in '()（）' for c in line[j+1:k-1]):return None
+    while j>0 and line[j-1] in ' 　':j-=1
+    return j if j>0 else None
+
+
 def native_reading_gloss_ranges(line):
     """48-ABC: the parenthesis explicitly repeats the preceding native reading.
 
@@ -255,6 +267,12 @@ def native_reading_gloss_ranges(line):
         if not gloss or not all('ぁ'<=c<='ゖ' or 'ァ'<=c<='ヶ' or c=='ー' for c in gloss):
             continue
         last=next((i for i,t in enumerate(tokens) if t.end==match.start()),None)
+        if last is None:
+            # 語と読みの括弧の間に、別の括弧の注記（語 (→ 出典)（よみ））が挟まる形は、注記を飛ばした所の語を見る
+            # （2026-12-06 補正担当、写しのタブの正しい文）。CN_LITERAL_GLOSS_SKIP_ASIDE=0 で前のまま
+            anchor=_before_aside(line,match.start())
+            if anchor is not None:
+                last=next((i for i,t in enumerate(tokens) if t.end==anchor),None)
         if last is None:continue
         reading=''
         for i in range(last,-1,-1):
@@ -453,7 +471,8 @@ def _arrow_pair_ranges(line):
     import os
     if '→' not in line and '⇒' not in line:return []
     same_only=os.environ.get('CN_LITERAL_ARROW_PAIR')!='1'
-    if same_only and os.environ.get('CN_LITERAL_ARROW_SAME_READ')=='0':return []
+    right_only=os.environ.get('CN_LITERAL_ARROW_RIGHT')!='0'
+    if same_only and os.environ.get('CN_LITERAL_ARROW_SAME_READ')=='0' and not right_only:return []
     import difflib
     def hira(t):
         try:
@@ -466,6 +485,14 @@ def _arrow_pair_ranges(line):
     for m in _ARROW_PAIR.finditer(line):
         a,b=m.group(1),m.group(2)
         if a==b or max(len(a),len(b))>16:continue
+        if same_only and right_only:
+            # 読みの違う「打ち違い → 正しい形」の右（書いた人が正しい形として書いた側: たごんのつながり ⇒ たんごのつながり の
+            # 右）は書き換えない。左は今までどおり直す（うにの試しのタブ）。左と右が似た読みの時だけ（2026-12-10 正しい文の紫の
+            # 担当、写しのタブ: 右の たんご を 単語 に、手まえ を 手前 に替えていた）。CN_LITERAL_ARROW_RIGHT=0 で前のまま
+            ra_,rb_=hira(a),hira(b)
+            if ra_!=rb_ and difflib.SequenceMatcher(None,ra_,rb_,autojunk=False).ratio()>=0.5:
+                out.append(m.span(2))
+        if same_only and os.environ.get('CN_LITERAL_ARROW_SAME_READ')=='0':continue
         if same_only:
             # A がかなだけ（書き分けの例）の時だけ。漢字まじりの A（待ち外の補正 → 間違いの補正）は同じ読みの誤変換の例で、
             # 左を直す（2026-12-02 写しの比べ）
@@ -480,6 +507,64 @@ def _arrow_pair_ranges(line):
         if (difflib.SequenceMatcher(None,a,b,autojunk=False).ratio()>=0.5 or
                 difflib.SequenceMatcher(None,hira(a),hira(b),autojunk=False).ratio()>=0.6):
             out.extend((m.span(1),m.span(2)))
+    return out
+
+
+def kana_head_gloss_ranges(line):
+    """かなの見出しのすぐ後ろの括弧に、その読みの漢字の語が並ぶ（きしゅ（奇手、鬼手）・おしょくじけん（お食事券、…））。
+    括弧の中のどれかの語の読みが前のかなと同じなら、かなは書き手が示した読みの見出しで、漢字に替えない
+    （2026-12-06 補正担当、写しのタブの正しい文。native_reading_gloss_ranges の向きを逆にした形）。
+    CN_LITERAL_KANA_HEAD=0 で前のまま"""
+    if __import__('os').environ.get('CN_LITERAL_KANA_HEAD')=='0':return []
+    from morphology import tokenize,katakana_to_hiragana
+    def kana(c):return 'ぁ'<=c<='ゖ' or 'ァ'<=c<='ヶ' or c=='ー'
+    out=[]
+    for match in re.finditer(r'[（(]([^()（）\n]+)[）)]?',line):
+        end=match.start()
+        start=end
+        while start>0 and kana(line[start-1]):start-=1
+        if end-start<2:continue
+        head=katakana_to_hiragana(line[start:end])
+        for item in re.split('[、,，・/]',match.group(1)):
+            item=item.strip()
+            if not item or not any('一'<=c<='鿿' for c in item):continue
+            try:toks=list(tokenize(item))
+            except Exception:break
+            if not toks or any(not t.has_reading and not all(kana(c) for c in t.surface) for t in toks):continue
+            rd=''.join(t.surface if all(kana(c) for c in t.surface) else (t.reading or '') for t in toks)
+            if katakana_to_hiragana(rd)==head:
+                out.append((start,end));break
+    return out
+
+
+_AFFIX_QUOTE = re.compile(r'[「『]([〜～\-－][ぁ-ゖァ-ヶー\-－]{1,6}|[ぁ-ゖァ-ヶー]{1,6}[〜～\-－])[」』]')
+
+
+def affix_example_ranges(line):
+    """かぎ括弧の中が、〜・- で前か後ろの切れ目を示したかなの並び（「〜い」「-たがる」「たか-」）は、語の一部の形を
+    示す例そのもの（2026-12-06 補正担当、写しのタブの正しい文）。CN_LITERAL_AFFIX_QUOTE=0 で前のまま"""
+    if __import__('os').environ.get('CN_LITERAL_AFFIX_QUOTE')=='0':return []
+    return [m.span(1) for m in _AFFIX_QUOTE.finditer(line)]
+
+
+_CHAR_LIST = re.compile(r'([ぁ-ゖァ-ヶ゛゜a-zA-Z0-9])([.／/,，])[ぁ-ゖァ-ヶ゛゜a-zA-Z0-9](?:\2[ぁ-ゖァ-ヶ゛゜a-zA-Z0-9]){1,}(?![ぁ-ゖァ-ヶ一-鿿a-zA-Z0-9゛゜])')
+_ONE_CHAR_QUOTE = re.compile(r'[「『]([^「」『』\s])[」』]')
+
+
+def char_list_ranges(line):
+    """1字ずつを同じ区切り（. / ,）で3つ以上並べた一覧（隣接キーの「た/て/い/ち」・「ん.き.ま.こ.み」）と、かぎ括弧の中が
+    1字だけ（「゛」「と」）の所は、字そのものの話（2026-12-06 補正担当、写しのタブの正しい文）。
+    並べの頭は行の頭・空白・括弧・区切りの後ろだけ（語の途中から始まる並びは見ない）。CN_LITERAL_CHAR_LIST=0 で前のまま"""
+    if __import__('os').environ.get('CN_LITERAL_CHAR_LIST')=='0':return []
+    out=[]
+    for m in _CHAR_LIST.finditer(line):
+        a=m.start()
+        if a and not (line[a-1].isspace() or line[a-1] in '「『（(：:、'):continue
+        out.append(m.span())
+    out.extend(m.span(1) for m in _ONE_CHAR_QUOTE.finditer(line))
+    # 濁点と半濁点を並べた所（゛゜は、単体で書く）も記号そのものの話
+    # 付く字の後ろの ゛゜（ぬるかった゛゜）は打ち違いの跡なので、前がかな・漢字でない所だけ
+    out.extend(m.span() for m in re.finditer('(?<![ぁ-ゖァ-ヺ一-鿿々])(?:゛゜|゜゛)',line))
     return out
 
 
@@ -530,6 +615,9 @@ def protected_ranges(line):
     found.extend(_unquoted_word_ranges(line,quoted))
     found.extend(named_identifier_ranges(line))
     found.extend(native_reading_gloss_ranges(line))
+    found.extend(kana_head_gloss_ranges(line))
+    found.extend(affix_example_ranges(line))
+    found.extend(char_list_ranges(line))
     from mark_usage import intentional_ranges
     found.extend(intentional_ranges(line))
     merged=[]

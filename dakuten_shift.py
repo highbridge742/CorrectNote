@@ -246,6 +246,17 @@ def repair_line(line, result, decided=(), input_method='kana'):
     except Exception:
         pass
     props = [p for p in props if not any(a < p[1] and p[0] < b for a, b in decided)]
+    if props and os.environ.get('CN_DAKUTEN_SHIFT_MAZEGAKI') != '0':
+        # 行の不自然さが交ぜ書きの語（寝ぐせ ← 寝癖）で説明できる行は、その語の後ろの語へ濁点を動かさない（費用の差が
+        # 交ぜ書きの割れのせいで出る。2026-12-06 補正担当、うに 誤判定タブ: 寝ぐせで髪が → 寝ぐせ手紙が）。
+        # CN_DAKUTEN_SHIFT_MAZEGAKI=0 で前のまま
+        try:
+            import dict_word_keep as _dwk
+            spots = _dwk.mazegaki_spots(text)
+        except Exception:
+            spots = []
+        if spots:
+            props = [p for p in props if not any(a <= p[0] < nxt for a, _b, nxt, _f in spots)]
     if not props:
         return result
     new = text

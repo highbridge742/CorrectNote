@@ -259,6 +259,11 @@ def repair_line(line, result, decided=()):
             org = (s - i1 + j1, e - i1 + j1)
     if org is None or any(x < org[1] and org[0] < y for x, y in list(odd_now) + list(decided or ())):
         return result
+    if (os.environ.get('CN_DANGLING_LETTER_NEXT') != '0' and org[1] < len(line)
+            and _latin(line[org[1]])):
+        # すぐ後ろに英字が残る（近づいｔへいる）なら、その英字が抜けた音の打ち残し（ｔ＋へ の h を巻き込んだ）。
+        # ここで て を足すと英字が二重の音になる（近づいてっている）。ローマ字の読み直しに任せる（2026-12-10）
+        return result
     out = dict(result)
     if rep is None:
         out['odd_spans'] = sorted(set(odd_now) | {org})
@@ -271,3 +276,7 @@ def repair_line(line, result, decided=()):
                 'details': list(result.get('details') or []) + [[done[s:e], rep, label]],
                 'spans': [[o[3], o[4]] for o in ops], 'original_spans': [[o[1], o[2]] for o in ops]})
     return out
+
+
+def _latin(c):
+    return 'a' <= c.lower() <= 'z' or 'ａ' <= c <= 'ｚ' or 'Ａ' <= c <= 'Ｚ'

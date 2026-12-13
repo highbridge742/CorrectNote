@@ -1475,7 +1475,12 @@ def _also_free_noun(face):
         rows = [r for r in dictionary_inflections(face) or ()]
     except Exception:
         return False
-    return any(str(r[0]).startswith('名詞,代名詞') for r in rows)
+    if any(str(r[0]).startswith('名詞,代名詞') for r in rows):
+        return True
+    # 時・所を表す自立の名詞（副詞可能: 後・前・間・際）としても引ける字は、文節の頭に1語で立つ（、後に続く名詞）。
+    # 2026-12-06 補正担当、写しのタブの正しい文。CN_RECONVERT_HEAD_SUFFIX_ADV=0 で前のまま
+    return (os.environ.get('CN_RECONVERT_HEAD_SUFFIX_ADV') != '0'
+            and any(str(r[0]).startswith('名詞,副詞可能') for r in rows))
 
 
 def _head_suffix_marks(text, tokens):
@@ -1946,6 +1951,22 @@ def repair_line(line, result, input_method='kana', decided=()):
             out = kata_head_swap.repair_line(line, out, decided)
         except Exception:
             pass
+    # IME が語の途中で区切って別々に変換した所（変｜か｜ン・い｜血）を、打った読みの1語に戻す（ime_split_join・
+    # 2026-12-10 変換ミス担当 henkan_02）。前の段が書き換えていない行だけ。CN_IME_SPLIT_JOIN=0 で前のまま
+    if os.environ.get('CN_IME_SPLIT_JOIN') != '0':
+        try:
+            import ime_split_join
+            out = ime_split_join.repair_line(line, out, input_method, decided)
+        except Exception:
+            pass
+    # 複合語の中の1字を同じ音読みの別の字にした所（見積署 → 見積書・担当社 → 担当者: compound_kanji_swap・
+    # 2026-12-10 変換ミス担当 henkan_03）。CN_COMPOUND_KANJI_SWAP=0 で前のまま
+    if os.environ.get('CN_COMPOUND_KANJI_SWAP') != '0':
+        try:
+            import compound_kanji_swap
+            out = compound_kanji_swap.repair_line(line, out, decided)
+        except Exception:
+            pass
     return out
 
 
@@ -2119,6 +2140,27 @@ def _fix_backed(done, s, e, other):
         return True
 
 
+def _suffix_after_unit(line, org):
+    """紫にする所が漢字1字の接尾の語（等・毎・所）で、すぐ前が閉じ括弧・英数字・〜（（品詞）毎・don't 等・〜所）。
+    前のまとまりに付く接尾で、打った人が変換した語ではない（IME の稀な1字の語の選び違いの跡ではない）。
+    2026-12-06 補正担当、写しのタブの正しい文。CN_IR_SUFFIX_AFTER_UNIT=0 で前のまま"""
+    import os
+    a, b = org
+    if os.environ.get('CN_IR_SUFFIX_AFTER_UNIT') == '0' or b - a != 1 or a == 0:
+        return False
+    k = a - 1
+    while k > 0 and line[k] in ' 　':
+        k -= 1
+    c = line[k]
+    if not (c in '）)」』】］]〜～' or (c.isascii() and c.isalnum()) or 'Ａ' <= c <= 'ｚ' or '０' <= c <= '９'):
+        return False
+    try:
+        import broken_shape
+        return broken_shape._suffix_kanji(line[a])
+    except Exception:
+        return False
+
+
 def _kata_run_piece(line, org):
     """紫にしようとする所が片仮名だけで、すぐ前か後ろにも片仮名が続く（オン｜マウス）なら、片仮名の複合語の切れ端。
     珍しさは切れ端で測ったもので、語そのものの珍しさではない（2026-12-03 うにの誤判定タブ）。
@@ -2193,6 +2235,8 @@ def _repair_line_ime(line, result, input_method='kana', decided=()):
             if _same_class_in_line(line, org):
                 continue
             if _kata_run_piece(line, org):
+                continue
+            if _suffix_after_unit(line, org):
                 continue
             odd_add.append(org)
     if not odd_add and new == done:

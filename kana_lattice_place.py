@@ -14,6 +14,9 @@
 """
 import difflib
 import os
+import threading
+
+_MAIN = threading.local()   # repair_line（かなの並びを置く本筋）の中か
 
 
 def _kk_rule(rid):
@@ -101,7 +104,13 @@ def _own_kept(rd, own):
     except Exception:
         return own
     if not any(len(r) > 4 and r[0] == rd and r[4] == '名詞' for r in rows):
-        return own
+        # 同じ読みに一般によく使う名詞の表記（こし → 腰）が在れば、本人の語の珍しい表記（枯死: 同梱の語の表で入った語）は
+        # その読みで書くつもりの語ではない見込みが高い。珍しい表記は置かない（2026-12-10 正しい文の紫の担当、作った
+        # かなだけの正しい文 こしがいたくて → 枯死が）。CN_OWN_RARE_COMMON_NOUN=0 で前のまま
+        if os.environ.get('CN_OWN_RARE_COMMON_NOUN') == '0' or not any(
+                len(r) > 4 and r[4] == '名詞' and r[0] not in own and any('一' <= c <= '鿿' for c in r[0])
+                and ime_reconvert._rank(r[0]) <= COMMON_FACE for r in rows):
+            return own
     return {f for f in own if ime_reconvert._rank(f) <= OTHER_FACE}
 
 
@@ -187,6 +196,13 @@ def _explained_nouns(a, spans, store, dict_index, LK, before='', doubts=None):
         # 格子が漢字の接頭詞（好・御）で切った並びの後ろに名詞（こう｜えんか｜いじょう）は、接頭詞がかなのまま残る置き方
         # （こう宴会場）になる。区切りが怪しいので置かず紫。CN_LATTICE_PREFIX_PURPLE=0
         if (pos == '接頭詞' and any(_kanji(c) for c in face) and n + 1 < len(spans) and spans[n + 1][4] == '名詞'
+                and _adverb_word(rd) and not _joins_next(rd, spans[n + 1][3])):
+            # 格子が漢字の接頭詞（猛）と切った読みが、それだけで1語の副詞（もう）なら、副詞＋名詞（もう｜むり）の並び。
+            # 副詞はかなのまま、後ろの名詞は今までどおり見る（2026-12-10 正しい文の紫の担当、作ったかなだけの正しい文
+            # もうむりかも に紫）。CN_LATTICE_PREFIX_ADVERB=0 で前のまま
+            n += 1
+            continue
+        if (pos == '接頭詞' and any(_kanji(c) for c in face) and n + 1 < len(spans) and spans[n + 1][4] == '名詞'
                 and os.environ.get('CN_LATTICE_PREFIX_PURPLE') != '0'):
             # 接頭詞の読みが お（お辞儀・お知らせ）なら、お＋語は和語の書き方でかなのままでよい（うに 11-01 和語はかなの
             # まま）。区切りの怪しさの紫は付けない（おじぎした が紫になっていた・2026-11-09）。CN_LATTICE_PREFIX_O=0 で前のまま
@@ -224,10 +240,27 @@ def _explained_nouns(a, spans, store, dict_index, LK, before='', doubts=None):
             continue
         if len(rd) < MIN_WORD:
             return []
-        if os.environ.get('CN_LATTICE_WAGO_SKIP') != '0' and _kk_rule('lattice_wago_noun') and n + 1 < len(spans) \
-                and spans[n + 1][4] == '名詞' and any(_kanji(c) for c in spans[n + 1][2]) and _wago_noun(face, rd):
+        # 後ろに漢語の名詞が続かない和語の名詞（歴史に｜ゆかり｜の・みどり｜色）も、かなで書いた語はかなのまま（和語の
+        # 名詞はかなのまま・うに 11-01。2026-12-10 正しい文の紫の担当、例文の正しい文 ゆかり→縁）。かなの並びを置く本筋
+        # （repair_line）の時だけ。紫の所に置く道（_place_over_purple: 戻るまえに）は前のまま。CN_LATTICE_WAGO_ALONE=0 で前のまま
+        wago_alone = getattr(_MAIN, 'on', False) and os.environ.get('CN_LATTICE_WAGO_ALONE') != '0'
+        if wago_alone and n + 1 < len(spans) and os.environ.get('CN_LATTICE_WAGO_ALONE_SURU') != '0':
+            # 名詞＋する・いたす（おねがい｜します）は動詞の使い方で、和語の動詞は漢字（うに 11-22、お願いします 11-26）。
+            # CN_LATTICE_WAGO_ALONE_SURU=0 で、する の前でもかなのまま
+            q = spans[n + 1]
+            if (q[4] == '動詞' and q[3][:1] in 'しすさせ') or q[3].startswith('いた'):
+                wago_alone = False
+        if os.environ.get('CN_LATTICE_WAGO_SKIP') != '0' and _kk_rule('lattice_wago_noun') and (wago_alone or (
+                n + 1 < len(spans) and spans[n + 1][4] == '名詞' and any(_kanji(c) for c in spans[n + 1][2]))) \
+                and _wago_noun(face, rd):
             # 和語の名詞（ひきつぎ）はかなのまま（うに 11-01 かなのままでよいのは和語）。並び全体を諦めず、
             # 続く漢語の名詞（しりょう）は置く（2026-11-04 うにの未解決タブ・作った例）
+            n += 1
+            continue
+        # 話し言葉の縮まった形（いっか＝いいか）と同じ読みの名詞（一家）は、縮まる前の形が名詞を含まない読みなら置かない
+        # （2026-12-10 正しい文の紫の担当、作った正しい文 まあいっか → まあ一家）。縮まった形の表は pos_grammar._COLLOQ_RETRY。
+        # CN_LATTICE_COLLOQ_SKIP=0 で前のまま
+        if os.environ.get('CN_LATTICE_COLLOQ_SKIP') != '0' and _colloq_not_noun(rd):
             n += 1
             continue
         # 名詞のすぐ後ろに名詞（がくせい｜けん）で、つないだ読みは辞書の1語でなく、後ろの語の表記が1つに決まらない
@@ -248,6 +281,17 @@ def _explained_nouns(a, spans, store, dict_index, LK, before='', doubts=None):
                 doubts.append((a + s, a + spans[n + 1][1]))
                 return []
         toks = list(tokenize(rd))
+        # 名詞の読みを解析が丸ごと 動詞＋助動詞（し｜ない）と読み、すぐ前が名詞（むり｜しない）なら、名詞＋する の形の
+        # 用言で、同じ読みの名詞（市内）を置かない（2026-12-10 正しい文の紫の担当、作ったかなだけの正しい文
+        # むりしないでね → 無理市内でね）。CN_LATTICE_PRED_READING=0 で前のまま
+        if (os.environ.get('CN_LATTICE_PRED_READING') != '0' and len(toks) >= 2 and n > 0
+                and spans[n - 1][4] == '名詞'
+                and toks[0].pos == '動詞' and (toks[0].pos_sub or '') == '自立'
+                and getattr(toks[0], 'base_form', '') in ('する', '為る')
+                and all(t.pos in ('動詞', '助動詞') for t in toks)
+                and ''.join(t.surface for t in toks) == rd):
+            n += 1
+            continue
         # かなで書くのが普通の語（副詞・副詞にもなる名詞・形容動詞の語幹: だいたい・いちばん・きれい）もかなのまま
         def _kana_kind(t):
             return t.pos == '副詞' or any(k in (t.pos_sub or '') for k in
@@ -331,6 +375,22 @@ def _explained_nouns(a, spans, store, dict_index, LK, before='', doubts=None):
                      or spans[n - 1][4] in ('助詞', '助動詞', '記号', '接頭詞'))):
             n += 1
             continue
+        # 表記が決まらない漢語の名詞（かいだん → 階段・会談・怪談）も、すぐ後ろの 格助詞＋述語 と組む例が Tatoeba の組の
+        # 表に在る表記が1つだけ（を｜階段｜上る）なら、その表記に決める（決めるか紫・かなだけの行も漢語は漢字。2026-12-10
+        # 正しい文の紫の担当、作ったかなだけの正しい文 かいだんでころばないようにね に紫）。CN_LATTICE_AMBIG_CASE_PAIR=0 で前のまま
+        if ((len(usual) > 1 or others) and n + 2 < len(spans) and spans[n + 1][4] == '助詞'
+                and spans[n + 1][3] in ('を', 'が', 'に', 'で', 'へ', 'と', 'から')
+                and spans[n + 2][4] in ('動詞', '形容詞') and fits(n, n)
+                and os.environ.get('CN_LATTICE_AMBIG_CASE_PAIR') != '0'):
+            pick = _case_pair_face(rd, spans[n + 1][3], spans[n + 2][2], store, dict_index, LK)
+            try:
+                import kana_keep as _kk
+                if pick is not None and pick in usual + others and _kk.is_kango(pick, rd):
+                    out.append((a + s, a + e, pick))
+                    n += 1
+                    continue
+            except Exception:
+                pass
         if (len(usual) > 1 or others) and doubts is not None and fits(n, n) \
                 and os.environ.get('CN_LATTICE_AMBIG_PURPLE') != '0':
             # 表記が決まらない名詞（こうえん → 公園・講演）は、かなのまま黙らず紫（決めるか紫・うに 10-18）。
@@ -458,6 +518,18 @@ def propose(text, store, dict_index, surrounding=(), _skip=()):
                     except Exception:
                         _r0 = None
                     # 格子が助詞・助動詞から読む並び（アプリ｜は…）は頭にしない
+                    # 頭の1字が助詞の字（テレビ｜は｜いちじかん）で、残りが格子で語から読めるなら、その字は片仮名の名詞に付く
+                    # 助詞と見て、頭はその後ろ（2026-12-10 正しい文の紫の担当、作ったかなだけの正しい文
+                    # てれびはいちじかんまで → テレビ配置時間まで）。CN_LATTICE_AFTER_KATA_PARTICLE=0 で前のまま
+                    if (os.environ.get('CN_LATTICE_AFTER_KATA_PARTICLE') != '0' and text[_a0] in _CASE_HEADS
+                            and _b0 - _a0 > MIN_WORD + 1):
+                        try:
+                            _r1 = lat.best(text[_a0 + 1:_b0])
+                        except Exception:
+                            _r1 = None
+                        if _r1 is not None and _r1.words and _r1.words[0][2] not in ('助詞', '助動詞'):
+                            starts.add(_a0 + 1)
+                            continue
                     if _r0 is not None and _r0.words and _r0.words[0][2] not in ('助詞', '助動詞'):
                         starts.add(_a0)
         # 漢字の語のすぐ後ろのかなの並びが、格子で助詞から読む形（週末｜は｜かぞく…）なら、その助詞の後ろも文節の頭
@@ -648,6 +720,17 @@ def propose(text, store, dict_index, surrounding=(), _skip=()):
             if whole_kanji and os.environ.get('CN_LATTICE_NOUN_FACE') != '0':
                 faces = whole_kanji
             chosen = faces[0]
+            # 表記の候補が2つ以上（提示・定時）なら、すぐ後ろの 格助詞＋述語 と組む例が Tatoeba の組の表に在る表記が1つだけの
+            # 時、その表記にする（で｜定時｜上がる。2026-12-10 正しい文の紫の担当、作ったかなだけの正しい文
+            # きょうはていじであがります → 提示で）。CN_LATTICE_RUN_CASE_PAIR=0 で前のまま
+            if (os.environ.get('CN_LATTICE_RUN_CASE_PAIR') != '0' and pos == '名詞' and len(faces) > 1
+                    and _k + 2 < len(spans) and spans[_k + 1][4] == '助詞'
+                    and spans[_k + 1][3] in ('を', 'が', 'に', 'で', 'へ', 'と', 'から')
+                    and spans[_k + 2][4] in ('動詞', '形容詞')):
+                _pick = _case_pair_face(rd, spans[_k + 1][3], spans[_k + 2][2], store, dict_index, LK)
+                if _pick is not None and _pick in faces and _pick != chosen:
+                    run_places.append((a + s, a + e, _pick))
+                    continue
             # 名詞のすぐ後ろ（複合語の後ろの要素）に時を表す名詞（昨日・明日: 副詞にもなる名詞）は来ない。候補の先頭がそれで、
             # 格子の表記（機能）が候補の中にあり時の名詞でなければ、格子の表記にする（ほんやく｜きのう → 翻訳＋機能）。
             # CN_LATTICE_NO_TIME_TAIL=0 で前のまま
@@ -802,6 +885,31 @@ _IN_ALT = False
 _ALT_BAD_POS = ('未知', 'フィラー', '感動詞', '副詞', '接頭詞', '記号')
 
 
+def ka_suffix_line(line, result):
+    """答えの側: かなだけの1語の行（きょだいか）を 漢語＋か（巨大か）にした答えは、か を接尾の 化 にする（巨大化）。
+    問いの か は文の終わりに付くもので、1語だけの行の 漢語＋か は 化 と読む（2026-12-13 うに 隣接キーのタブ、
+    CN_LATTICE_KA_SUFFIX=0 で前のまま）。"""
+    if os.environ.get('CN_LATTICE_KA_SUFFIX') == '0' or not isinstance(result, dict) or not isinstance(line, str):
+        return result
+    body = line.strip()
+    done = result.get('corrected') or line
+    if (len(body) < 3 or body != line or not body.endswith('か') or not all(_hira(c) for c in body)
+            or result.get('odd_spans') or not done.endswith('か')):
+        return result
+    face = done[:-1]
+    if len(face) < 2 or not all(_kanji(c) for c in face):
+        return result
+    try:
+        if _reading_of(face) != body[:-1]:
+            return result
+    except Exception:
+        return result
+    out = dict(result)
+    out.update({'corrected': face + '化', 'changed': True, 'spans': [[0, len(face) + 1]],
+                'original_spans': [[0, len(body)]], 'details': [[body, face + '化', 'かな入力']]})
+    return out
+
+
 def _key_alt(text, a, b, kana, spans, run_places, store, dict_index, surrounding, _skip):
     """名詞だけの並び（やがい｜ぶんしょう → 野外＋文章）で、続いた名詞の組が辞書の1語でも身近な語でもないとき、並び全体を
     1打違い（隣のキー）に打ち直した読みを同じ置き方で置いてみる。置いた形が名詞で終わる句（形容詞・連体の形＋名詞:
@@ -943,6 +1051,45 @@ def _kata_fallback(face, rd, a, s, e, kata):
         return False
     kata.append((a + s, a + e, kf))
     return True
+
+
+def _adverb_word(rd):
+    if os.environ.get('CN_LATTICE_PREFIX_ADVERB') == '0':
+        return False
+    try:
+        from morphology import tokenize
+        toks = list(tokenize(rd))
+        return len(toks) == 1 and toks[0].pos == '副詞' and len(rd) >= 2
+    except Exception:
+        return False
+
+
+def _joins_next(rd, nxt):
+    """rd に後ろの読みの頭を足すと辞書の語になる（こう＋えん → 公園）か。なれば区切りが怪しい"""
+    try:
+        import ime_reconvert
+        for k in range(1, len(nxt)):
+            if ime_reconvert._dict_faces(rd + nxt[:k], 4):
+                return True
+    except Exception:
+        return True
+    return False
+
+
+def _colloq_not_noun(rd):
+    try:
+        import pos_grammar
+        from morphology import tokenize
+        alt = rd
+        for a, b in pos_grammar._COLLOQ_RETRY:
+            if rd.startswith(a) or rd.endswith(a) or rd == a:
+                alt = alt.replace(a, b)
+        if alt == rd:
+            return False
+        toks = list(tokenize(alt))
+        return bool(toks) and not any(t.pos == '名詞' for t in toks)
+    except Exception:
+        return False
 
 
 def _wago_noun(face, rd):
@@ -1156,7 +1303,32 @@ def _fix_places(text, places):
     return out
 
 
+def _kept_kana_form(done, p):
+    """かなの形を書き手が示した所で、漢字を置かない（2026-12-06 補正担当、写しのタブの正しい文）:
+    かなのすぐ後ろが開き括弧で括弧の中が漢字で始まる読みの見出し（さんか（参加、賛歌…））（CN_LATTICE_READING_HEAD=0 で前のまま）、
+    「」の中身がまるごとかな（読みは「しゅるい」）（CN_LATTICE_QUOTED_KANA=0 で前のまま）。"""
+    if (os.environ.get('CN_LATTICE_READING_HEAD') != '0' and p[1] + 1 < len(done) and done[p[1]] in '（('
+            and _kanji(done[p[1] + 1])):
+        return True
+    if os.environ.get('CN_LATTICE_QUOTED_KANA') != '0':
+        a = done.rfind('「', 0, p[0] + 1)
+        b = done.find('」', max(0, p[1] - 1))
+        if (a >= 0 and b >= 0 and a < p[0] and p[1] <= b and '」' not in done[a + 1:p[0]]
+                and all(_hira(c) for c in done[a + 1:b])):
+            return True
+    return False
+
+
 def _place_over_purple(line, result, store, dict_index):
+    was = getattr(_MAIN, 'on', False)
+    _MAIN.on = False      # 紫の所に置く道は和語の名詞も前のまま置く（CN_LATTICE_WAGO_ALONE の外）
+    try:
+        return _place_over_purple_main(line, result, store, dict_index)
+    finally:
+        _MAIN.on = was
+
+
+def _place_over_purple_main(line, result, store, dict_index):
     """かなの並び全体が「品詞として識別できない」紫（にゅうりょくみすがおおい: 入力＋ミス の語の並び）でも、格子が
     並びを語にぴったり切れて置ける語があり、置くと行の費用がはっきり下がるなら置いて、その紫を外す（2026-11-06
     うにの画面: かなだけの行の外来語の混ざった名詞が漢字・片仮名にならない）。前の段が直した行には触らない。
@@ -1188,6 +1360,7 @@ def _place_over_purple(line, result, store, dict_index):
     bad_here = list(_BAD_RANGES)
     places = _fix_places(done, places)
     places = [p for p in places if not any(x <= p[1] and p[0] <= y for x, y in changed)]
+    places = [p for p in places if not _kept_kana_form(done, p)]
     if not places:
         return result
     # 紫がどれも、置く語の並びの所（かなだけ）にあること
@@ -1540,6 +1713,14 @@ def _done_to_line(line, done, x, y):
 
 
 def repair_line(line, result, store, dict_index):
+    _MAIN.on = True
+    try:
+        return _repair_line_main(line, result, store, dict_index)
+    finally:
+        _MAIN.on = False
+
+
+def _repair_line_main(line, result, store, dict_index):
     """result: ほかの補正の答え。かなのまま残った並び（ほかの補正が触っていない所）だけに置く。"""
     if not isinstance(result, dict):
         return result
@@ -1574,6 +1755,7 @@ def repair_line(line, result, store, dict_index):
     places = [p for p in places if not any(clash(p, x, y) for x, y in changed)]
     # 辞書が名詞として持たない1語（ちょうど: 副詞）は、名詞の表記を置く所ではない（置かず、紫も付けない）
     places = [p for p in places if not _not_noun_word(done, p[0], p[1]) and not _cuts_word(done, p[0], p[1])]
+    places = [p for p in places if not _kept_kana_form(done, p)]
     # 置く名詞のすぐ後ろに漢字が続き、つないだ形（結果＋式）が辞書の語でない所は、その名詞で決まらない（結婚式 の
     # 打ち違いを 結果式 にしていた・2026-11-06 かなの試験）。置かずに紫。CN_LATTICE_KANJI_AFTER=0
     if places and os.environ.get('CN_LATTICE_KANJI_AFTER') != '0':

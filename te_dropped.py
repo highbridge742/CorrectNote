@@ -77,6 +77,20 @@ def _kana_noun_split(text, a):
     return False
 
 
+def _joined_kana_noun(a, b):
+    """かなの連用形 a とすぐ後ろの かな の補助の動詞 b をつないだ字（みみ）が、読みの表で名詞の読みか"""
+    hira = lambda c: 'ぁ' <= c <= 'ゖ'
+    s = (a.surface or '') + (b.surface or '')
+    if len(s) < 2 or not all(hira(c) for c in s):
+        return False
+    try:
+        import reading_lattice as lat
+        lat.load()
+        return any(p == '名詞' and any('一' <= c <= '鿿' for c in f) for f, _l, _r, _c, p in lat._table.get(s, ()))
+    except Exception:
+        return False
+
+
 def _noun_form(face):
     """face（動詞の連用形）が名詞としても辞書・読みの表に在るか（違い・ちがい）"""
     try:
@@ -114,6 +128,20 @@ def propose(text):
             # お・ご＋連用形＋する（お会いした・お待ちしています）は謙譲の正しい形（2026-11-07 例文 Tatoeba）。CN_TE_O_SURU=0
             if (i and toks[i - 1].end == a.start and toks[i - 1].surface in ('お', 'ご', '御')
                     and os.environ.get('CN_TE_O_SURU') != '0'):
+                continue
+            # かなの続きの切り方が崩れた所（でん｜きけ｜し｜て: でんき＋けして）も、下の て の脱字と同じく名詞の切れ端で、
+            # ま の脱字ではない（2026-12-10 正しい文の紫の担当、作ったかなだけの正しい文 へやのでんきけしてね に紫）。
+            # CN_TE_MA_KANA_NOUN_SPLIT=0 で前のまま
+            if os.environ.get('CN_TE_MA_KANA_NOUN_SPLIT') != '0' and _kana_noun_split(text, a):
+                continue
+            # 漢字を含む語（名詞・動詞の連用形・形容詞の語幹など、助詞・助動詞の外）に直に続く連用形（作り｜置き・食べ｜歩き・早｜歩き）は、合わせて1つの名詞（作り置き・
+            # 食べ歩き）の後ろで、名詞＋する の正しい形（作り置きしておく）。ま の脱字ではない。漢字1字だけの連用形（店｜見）は
+            # 今までどおり紫（見せて の打ち違いとも読める）（2026-12-10 正しい文の紫の
+            # 担当(2)、作ったふだんの正しい文 筑前煮を作り置きしておくと → 作り置きまして）。CN_TE_MA_COMPOUND_TAIL=0 で前のまま
+            if (os.environ.get('CN_TE_MA_COMPOUND_TAIL') != '0' and i and toks[i - 1].end == a.start
+                    and not _one_kanji_stem(a)
+                    and toks[i - 1].pos not in ('助詞', '助動詞', '記号')
+                    and any('一' <= ch <= '鿿' for ch in toks[i - 1].surface)):
                 continue
             out.append((a.start, a.end, c.end, None if _one_kanji_stem(a) else 'ま'))
     for i in range(len(toks) - 1):
@@ -157,6 +185,11 @@ def propose(text):
         # 読み（ひらがな）になるなら、その動詞は名詞の切れ端で、て の脱字ではない（2026-11-14 未解決タブの正しい文）。
         # CN_TE_KANA_NOUN_SPLIT=0 で前のまま
         if _kana_noun_split(text, a):
+            continue
+        # 連用形と補助の動詞の かな をつなぐと辞書の名詞の読み（み｜み → みみ＝耳）なら、解析が名詞を2つの動詞に切っただけで、
+        # て の脱字ではない（2026-12-10 正しい文の紫の担当、作ったかなだけの正しい文 みみがいたい → みてみがいたい の紫）。
+        # CN_TE_JOINED_NOUN=0 で前のまま
+        if os.environ.get('CN_TE_JOINED_NOUN') != '0' and _joined_kana_noun(a, b):
             continue
         ins = _te_insertable(a)
         if not ins and (b.base_form or '') in _COMPOUNDABLE:

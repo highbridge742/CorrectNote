@@ -55,7 +55,13 @@ def _symbol_splits_word(text, a, b):
         # 記号のすぐ前が助詞・助動詞（家に＝透けて）なら、語をつなぐ書き方ではない（手のずれで記号が混じった跡）
         left = [t for t in tokenize(text[:a]) if t.end == a]
         if left and left[-1].pos in ('助詞', '助動詞'):
-            return True
+            # 言い切りの助動詞（できない・した）の後ろの記号に名詞が続く（できない＝付属語）のは、言い切った句を名詞に
+            # 結ぶ書き方（2026-12-06 補正担当、写しのタブの正しい文）。CN_STRAY_SYMBOL_AUX_END=0 で前のまま
+            lt = left[-1]
+            right = list(tokenize(text[b:b + 12]))
+            if not (lt.pos == '助動詞' and lt.surface == lt.base_form and right and right[0].pos == '名詞'
+                    and len(right[0].surface) >= 2 and os.environ.get('CN_STRAY_SYMBOL_AUX_END') != '0'):
+                return True
         joined = text[:a] + text[b:]
         for t in tokenize(joined):
             if t.start < a < t.end and t.pos not in ('記号',) and getattr(t, 'has_reading', True):
@@ -246,11 +252,16 @@ def extra_chars(text, tokens=None):
                 # 打った漢字を除いて消さない（紫は残る・2026-11-20 例文 2000(e) 市全体→全体）。CN_BROKEN_EXTRA_ADV_HEAD=0 で前のまま
                 continue
             if (nx is not None and nx.start == t.end and nx.pos == '名詞'
-                    and str(nx.pos_sub or '').startswith('一般') and _kanji(nx.surface) and len(nx.surface) >= 2
+                    and (str(nx.pos_sub or '').startswith('一般')
+                     or (str(nx.pos_sub or '').startswith('サ変接続')
+                         and __import__('os').environ.get('CN_BROKEN_EXTRA_SAHEN_HEAD') != '0'))
+                and _kanji(nx.surface) and len(nx.surface) >= 2
                     and getattr(nx, 'has_reading', True)
                     and __import__('os').environ.get('CN_BROKEN_EXTRA_NOUN_HEAD') != '0'):
                 # 漢字1字の名詞＋漢字の普通の名詞（市｜東部・客｜間 は別）も、前に置いた名詞の形でありうる。打った漢字を消さない
                 # （紫は残る・2026-11-20 例文 2000(f) 市東部→東部）。CN_BROKEN_EXTRA_NOUN_HEAD=0 で前のまま
+                # サ変の名詞（句｜構成・文｜構成）の前も同じ（2026-12-09 補正担当、正しい文の 句構成 → 構成）。
+                # CN_BROKEN_EXTRA_SAHEN_HEAD=0 でサ変の名詞は前のまま
                 continue
             p = _reading_of(tokens[i - 1]) if i else ''
             q = _reading_of(tokens[i + 1]) if i + 1 < len(tokens) else ''
@@ -302,6 +313,14 @@ def _position_tail(w):
     try:
         import oddness
         return w in oddness._POSITION_TAIL2
+    except Exception:
+        return False
+
+
+def _named_letter(text, i):
+    try:
+        import oddness
+        return oddness._katakana_letter_named(text, i)
     except Exception:
         return False
 
@@ -363,7 +382,13 @@ def spans(text, tokens=None):
                                   or ((q.pos_sub or '') == '括弧開'
                                       and __import__('os').environ.get('CN_BROKEN_ATTR_BRACKET') != '0'))
                              and _long_noun_reading(t.surface)
-                             and __import__('os').environ.get('CN_BROKEN_ATTR_COMMA') != '0')):
+                             and __import__('os').environ.get('CN_BROKEN_ATTR_COMMA') != '0')
+                    # 送り仮名の無い漢字1字の動詞が漢字の並びの中に在る（最｜頻｜値）のは、辞書に無い漢字の語を解析が
+                    # 割った形で、言い切りの動詞ではない（2026-12-07 補正担当、写しのタブの正しい文）。
+                    # CN_BROKEN_KANJI_RUN_VERB=0 で前のまま
+                    and not (p.pos == '動詞' and len(p.surface) == 1 and _kanji(p.surface) and p.end == t.start
+                             and any(x.end == p.start and _kanji(x.surface[-1:]) for x in tokens)
+                             and __import__('os').environ.get('CN_BROKEN_KANJI_RUN_VERB') != '0')):
                 # 連体の形＋読点の前の1字の名詞で、2拍以上の読みを持つ語（待っている間、）も名詞を修飾する正しい形（2026-11-07）
                 # 言い切り・連体の形＋1字の名詞＋だ・です（いい子だから・赤い花だ）は名詞を修飾する正しい形（2026-11-07）
                 out.append((t.start, t.end, '言い終わりの後ろに1字が混じっています'))
@@ -454,7 +479,15 @@ def spans(text, tokens=None):
                 and ((p is not None and p.end == t.start and _kanji(p.surface[-1:]) and _whole_word(p.surface + t.surface))
                      or (q is not None and q.start == t.end and _kanji(q.surface[:1]) and _whole_word(t.surface + q.surface)))):
             _known_kata = True
-        if _kata(t.surface) and len(t.surface) <= 2 and not _kata_compound and not _prefix_kata and not _known_kata:
+        # 同じ漢字2字以上の名詞に別の片仮名1字を付けた形が行にもう1つ在る（イ形容詞やナ形容詞）なら、音で分けた用語を
+        # 並べた書き方（2026-12-06 補正担当、写しのタブの正しい文）。CN_KATA_ONE_TERM_PAIR=0 で前のまま
+        _term_pair = (len(t.surface) == 1 and _kata(t.surface) and q is not None and q.start == t.end
+                      and q.pos == '名詞' and len(q.surface) >= 2 and all(_kanji(c) for c in q.surface)
+                      and __import__('os').environ.get('CN_KATA_ONE_TERM_PAIR') != '0'
+                      and any(m.group(1) != t.surface
+                              for m in re.finditer('(?<![ァ-ヶー])([ァ-ヶ])' + re.escape(q.surface), text)))
+        if (_kata(t.surface) and len(t.surface) <= 2 and not _kata_compound and not _prefix_kata and not _known_kata
+                and not _term_pair):
             if p and q and _kanji(p.surface[-1:]) and _kanji(q.surface[:1]):
                 out.append((t.start, t.end, '片仮名が混じっています'))
             elif (q and _kanji(q.surface[:1]) and not (q.pos_sub or '').startswith('接尾') and (not p or p.pos == '助詞')
@@ -466,9 +499,26 @@ def spans(text, tokens=None):
                 and not (p and _kata(p.surface[-1:])) and not (q and _kata(q.surface[:1])) and (p or q)
                 and not (p and p.pos == '記号' and (q is None or q.pos == '記号'))
                 and not _mixed_katakana_word(text, t.start, t.end)
+                # 開き括弧のすぐ後ろの片仮名1字に漢字2字以上の名詞が付く所（（ナ形容詞・「イ形容詞」）は、音や記号を名に
+                # 付けた用語の書き方（2026-12-06 補正担当、写しのタブの正しい文。誤字の束 692 行・正しい文 8000 行で当たり0）。
+                # CN_KATA_ONE_BRACKET_TERM=0 で前のまま
+                and not (p is not None and p.pos == '記号'
+                         and ((p.pos_sub or '').startswith('括弧開')
+                              # 並べた語の区切り（名詞・動詞・イ形容詞）の後ろも同じ（CN_KATA_ONE_LIST_TERM=0 で前のまま）
+                              or (p.surface in ('・', '、', '，', ',', '／', '/')
+                                  and __import__('os').environ.get('CN_KATA_ONE_LIST_TERM') != '0'))
+                         and q is not None and q.start == t.end and q.pos == '名詞' and len(q.surface) >= 2
+                         and all(_kanji(c) for c in q.surface)
+                         and __import__('os').environ.get('CN_KATA_ONE_BRACKET_TERM') != '0')
+                # 同じ漢字2字以上の名詞に別の片仮名1字を付けた形が行にもう1つ在る（イ形容詞やナ形容詞）なら、音で分けた用語を
+                # 並べた書き方（2026-12-06 補正担当、写しのタブの正しい文）。CN_KATA_ONE_TERM_PAIR=0 で前のまま
+                and not _term_pair
                 # 上で語の中の片仮名と分かった字（表の1語 皮フ）は1字でも混じりと見ない（2026-11-22 補正担当、
                 # 誤判定タブの正しい文）。CN_KATA_ONE_KNOWN=0 で前のまま
-                and not (_known_kata and __import__('os').environ.get('CN_KATA_ONE_KNOWN') != '0')):
+                and not (_known_kata and __import__('os').environ.get('CN_KATA_ONE_KNOWN') != '0')
+                # 助詞（が・は・を・も）の後ろで、行の最後か助詞の前に立つ1字（語尾がウ）は音を名指しした書き方
+                # （oddness._katakana_letter_named・2026-12-07 補正担当）
+                and not _named_letter(text, t.start)):
             out.append((t.start, t.end, '片仮名1字が混じっています'))
         if (t.pos == '動詞' and t.surface == 'し' and t.base_form == 'する' and q and q.pos == '動詞'
                 and (q.pos_sub or '') == '自立' and _kanji(q.surface[:1]) and q.base_form not in _AFTER_SHI
@@ -488,7 +538,12 @@ def spans(text, tokens=None):
         if (t.pos == '形容詞' and t.surface.endswith('き') and q and q.pos == '動詞' and (q.pos_sub or '') == '自立'
                 and q.base_form not in ('過ぎる', 'すぎる')):
             out.append((t.start, q.end, '形容詞と動詞のつながりが変です'))
-        if t.pos == '助詞' and sub == '並立助詞' and t.surface == 'や' and q and q.pos == '動詞':
+        if (t.pos == '助詞' and sub == '並立助詞' and t.surface == 'や' and q and q.pos == '動詞'
+                # 動詞が言い切りの形のまま次の名詞に掛かる（脱字や｜打つ順番）なら、や の後ろは名詞句で並べた形
+                # （2026-12-06 補正担当、写しのタブの正しい文）。CN_BROKEN_YA_REL_CLAUSE=0 で前のまま
+                and not (i + 2 < n and q.surface == q.base_form and tokens[i + 2].pos == '名詞'
+                         and tokens[i + 2].start == q.end and (tokens[i + 2].pos_sub or '') not in ('非自立', '接尾')
+                         and __import__('os').environ.get('CN_BROKEN_YA_REL_CLAUSE') != '0')):
             out.append((t.start, q.end, '助詞と動詞のつながりが変です'))
         if (t.pos == '動詞' and sub == '接尾' and p and p.pos == '助詞' and i >= 2
                 and (_kanji(tokens[i - 2].surface[-1:]) or _kata(tokens[i - 2].surface[-1:]))):
@@ -547,12 +602,20 @@ def spans(text, tokens=None):
     for mt in _STRAY_SYMBOL.finditer(text):
         if not _symbol_splits_word(text, mt.start(), mt.end()):
             continue
+        if _symbol_as_object(text, mt.end()):
+            continue
         # 同じ記号の並びが同じ行の前にも在り、間に字を挟むなら囲みの記号（**…**・~~…~~）。2026-11-20 補正担当、
         # 判断 POLICY.md C3。CN_STRAY_SYMBOL_PAIRED=0 で前のまま
         if __import__('os').environ.get('CN_STRAY_SYMBOL_PAIRED') != '0':
             k0 = text.rfind(mt.group(), 0, mt.start())
             if k0 >= 0 and k0 + len(mt.group()) < mt.start():
                 continue
+            # 開きの側（後ろに同じ並びが字を挟んで在る: アプリは**完全に…**）も囲み。2026-12-06 補正担当、写しのタブの
+            # 正しい文。CN_STRAY_SYMBOL_PAIRED_OPEN=0 で前のまま
+            if __import__('os').environ.get('CN_STRAY_SYMBOL_PAIRED_OPEN') != '0':
+                k1 = text.find(mt.group(), mt.end())
+                if k1 > mt.end():
+                    continue
         out.append((mt.start(), mt.end(), '文の途中に記号が混じっています'))
     # 文の頭（行の頭・句読点の後ろ）の記号に、すぐ助詞が付く所（。＝の向き: かなのキーの ほ を Shift と一緒に押した跡）。
     # 記号そのものを話す書き方（＆という記号・＝は等号）は除く。2026-11-29 補正担当・うにのタイピング検査（正しい文
@@ -561,6 +624,8 @@ def spans(text, tokens=None):
         for mt in _HEAD_SYMBOL.finditer(text):
             rest = text[mt.end():]
             if rest.startswith(('という', 'とは', 'って')) or '記号' in rest[:6] or rest[:1] in 'とも':
+                continue
+            if _symbol_as_object(text, mt.end()):
                 continue
             if not any(mt.start() < y[1] and y[0] < mt.end() for y in out):
                 out.append((mt.start(), mt.end(), '文の頭に記号が混じっています'))
@@ -581,7 +646,31 @@ def spans(text, tokens=None):
     return uniq
 
 
+def _symbol_as_object(text, end):
+    """記号のすぐ後ろが を・に＋動詞（=を打って・+に化ける）。記号そのものを打つ・それに化ける物として話している書き方で、
+    かなのキーの打ち違いの跡ではない（打ち違いの跡は 記号＋の＋名詞 の形: =の色）。2026-12-06 補正担当、写しのタブの
+    正しい文。CN_STRAY_SYMBOL_OBJECT=0 で前のまま"""
+    if __import__('os').environ.get('CN_STRAY_SYMBOL_OBJECT') == '0' or text[end:end + 1] not in ('を', 'に'):
+        return False
+    try:
+        import morphology
+        toks = list(morphology.tokenize(text[end + 1:end + 12]))
+    except Exception:
+        return False
+    return bool(toks) and toks[0].pos == '動詞' and toks[0].has_reading
+
+
 HEAD_DROP_COMMON = 400
+
+
+def _verb_stem_face(face):
+    """face が辞書で動詞の連用形としても引けるか（組み: 組む）。"""
+    try:
+        from morphology import dictionary_inflections
+        return any(str(r[0]).startswith('動詞') and len(r) > 1 and str(r[1]).startswith('連用')
+                   for r in dictionary_inflections(face) or ())
+    except Exception:
+        return False
 
 
 def _head_drop_spots(tokens):
@@ -617,6 +706,11 @@ def _head_drop_spots(tokens):
             # CN_HEAD_DROP_SAHEN_ANY=0 で敬語・する の仲間だけ
             # 動作の名詞に直に付く敬語・する の仲間（追加いただけ・ご確認ください）は、そのままで続く形（2026-11-17 補正担当、
             # うに 11-16 の 追加いただけ の紫が batch602 で戻った）。CN_HEAD_DROP_SAHEN_HONOR=0 で前のまま
+            continue
+        # 送り仮名で終わり、動詞の連用形としても引ける語（組み・取り）＋動詞 は複合動詞（組み合わさっ）。頭の1打の足しとは
+        # 見ない（2026-12-06 補正担当、写しのタブの正しい文）。CN_HEAD_DROP_VERB_STEM=0 で前のまま
+        if ('ぁ' <= x.surface[-1:] <= 'ゖ' and __import__('os').environ.get('CN_HEAD_DROP_VERB_STEM') != '0'
+                and _verb_stem_face(x.surface)):
             continue
         # 1字の漢字の名詞（鍵・窓）は、頭の1打を抜くと書かれた字が残らず、抜いた形の説明（手取り｜掛かる → 取り掛かる）
         # が付かない。を を省いて動詞に続く話し言葉（鍵しめた？）と見る（2026-11-20 補正担当・例文の正しい文）。

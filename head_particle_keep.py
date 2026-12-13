@@ -144,14 +144,19 @@ def keep_head(line, result, previous_line=_UNKNOWN):
         except Exception:
             fresh = False
     got = result.get('corrected') or line
-    if got == line and _head_ok(line) and os.environ.get('CN_HEAD_PARTICLE_PAIR') != '0':
+    # 行の頭の空白（字下げ・貼り付けの続き: ' に比例する…'）は飛ばして、その後ろを行の頭と見る（2026-12-06 補正担当、
+    # 写しのタブの正しい文）。CN_HEAD_PARTICLE_PAIR_SPACE=0 で前のまま
+    h = 0
+    if os.environ.get('CN_HEAD_PARTICLE_PAIR_SPACE') != '0' and got == line:
+        h = len(line) - len(line.lstrip(' \u3000\t'))
+    if got == line and h < len(line) and _head_ok(line[h:]) and os.environ.get('CN_HEAD_PARTICLE_PAIR') != '0':
         # 書き換えの無い行で、行の頭の助詞と後ろの語の組だけを理由にした紫（「を」と「発動」は続けて置けない）は、
         # 前の行から続く書き方・語句の切り出しで、打ち違いの跡ではない（1行前が空でも同じ。2026-11-16 うに: を発動した に紫）。
         # CN_HEAD_PARTICLE_PAIR=0 で前のまま
-        pair = '「%s」と「' % line[0]
+        pair = '「%s」と「' % line[h]
         drop = set()
         for x in result.get('odd_spans') or ():
-            if x[0] != 0:
+            if x[0] != h:
                 continue
             why = [r[2] for r in result.get('odd_reasons') or () if len(r) >= 3 and r[0] < x[1] and x[0] < r[1]]
             if why and all(isinstance(w, str) and w.startswith(pair) and w.endswith('は続けて置けない') for w in why):

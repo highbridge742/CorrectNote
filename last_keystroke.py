@@ -1504,6 +1504,31 @@ def _cost_per_char(line, cost):
 ODD_JOIN_PROPER_RARE = 600   # 助詞なしで動詞に続く固有名詞を怪しむ珍しさ（東京行く のような身近な地名は見ない）
 
 
+def _in_kana_word(toks, i, j):
+    """toks[i]〜toks[j] が、かなで書いた1語（ひらがな: 解析では ひ｜ら｜が｜な と割れる）の中の切れ目か。前後へ続く
+    ひらがなの並びそのものが、読みの表に漢字の表記を持つ語の読みなら True（2026-12-07 補正担当、写しのタブの
+    正しい文 …の追加 ひらがな指定 に紫）。CN_ODD_JOINS_KANA_WORD=0 で前のまま"""
+    import os
+    if os.environ.get('CN_ODD_JOINS_KANA_WORD') == '0':
+        return False
+    hira = lambda w: bool(w) and all('ぁ' <= c <= 'ゖ' for c in w)
+    a = i
+    while a > 0 and hira(toks[a - 1].surface) and toks[a - 1].end == toks[a].start:
+        a -= 1
+    b = j
+    while b + 1 < len(toks) and hira(toks[b + 1].surface) and toks[b].end == toks[b + 1].start:
+        b += 1
+    if not all(hira(toks[k].surface) for k in range(a, b + 1)) or a == i:
+        return False
+    run = ''.join(toks[k].surface for k in range(a, b + 1))
+    try:
+        import reading_lattice as lat
+        lat.load()
+        return any(any('一' <= c <= '鿿' for c in f[0]) for f in lat._table.get(run, ()))
+    except Exception:
+        return False
+
+
 def _odd_joins(toks):
     """前後の語とつながらない、かなと漢字の混ざった並び（打鍵の順番違いを IME が変換した跡）→ [(始まり, 終わり)]。
     文法で確かな形だけ（正しい文には出ない続き）:
@@ -1528,6 +1553,8 @@ def _odd_joins(toks):
         if (t.pos == '助詞' and t.surface in ('を', 'が') and u.pos == '助動詞' and i + 2 < n
                 and toks[i + 2].start == u.end and toks[i + 2].pos == '名詞'
                 and any('一' <= c <= '鿿' for c in toks[i + 2].surface)):
+            if _in_kana_word(toks, i, i + 1):
+                continue
             out.append((u.start, toks[i + 2].end))
         elif (t.pos == '名詞' and (t.pos_sub or '').split(':')[0] == '固有名詞'
                 and all('一' <= c <= '鿿' for c in t.surface) and u.pos == '動詞'
@@ -1596,8 +1623,222 @@ def _odd_joins(toks):
                         for x in tail)
                 and tail[-1].pos == '名詞' and any('一' <= c <= '鿿' for x in tail for c in x.surface)
                 and not any('ァ' <= c <= 'ヶ' or c.isascii() for x in tail for c in x.surface)):
+            # 漢字2字以上の名詞＋接尾の語（効果｜大・負担｜増）で終わる行は、述語を略した書き方（効果が大きい）で、
+            # 打ち違いの跡ではない（2026-12-07 補正担当、写しのタブの正しい文に紫）。CN_ODD_JOINS_TE_SUFFIX=0 で前のまま
+            if (os.environ.get('CN_ODD_JOINS_TE_SUFFIX') != '0' and len(tail) >= 2
+                    and (tail[-1].pos_sub or '').startswith('接尾') and tail[-2].pos == '名詞'
+                    and len(tail[-2].surface) >= 2 and all('一' <= c <= '鿿' for c in tail[-2].surface)
+                    and tail[-2].has_reading and rar(tail[-2]) < 560):
+                continue
             out.append((tail[0].start, tail[-1].end))
+    # 漢字2字以上の名詞と、漢字で始まる動詞の間に挟まった ん（一番**ん**遅らせて: 一番 の後ろの余分な1打）。
+    # 話し言葉の ん（僕んち・トムん家）は名詞か ち に続き、漢字の動詞が直に続く形は打ち違いの跡
+    # （2026-12-08 補正担当）。CN_ODD_JOINS_N_VERB=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_N_VERB') != '0':
+        for i in range(1, n - 1):
+            p, t, u = toks[i - 1], toks[i], toks[i + 1]
+            if (t.surface == 'ん' and t.pos == '助詞' and p.end == t.start and t.end == u.start
+                    and p.pos == '名詞' and len(p.surface) >= 2 and all('一' <= c <= '鿿' for c in p.surface)
+                    and u.pos == '動詞' and (u.pos_sub or '').startswith('自立') and '一' <= u.surface[0] <= '鿿'):
+                out.append((p.start, u.end))
+    # 縮めた接続助詞 ちゃ・じゃ（〜ては・〜では）に直に続く接続詞（言っちゃ**さて**の: ちゃった の打ち違い）。
+    # ちゃ・じゃ の後ろには述語（いけない・だめ）が来て、接続詞は来ない（2026-12-08 補正担当）。CN_ODD_JOINS_CHA_CONJ=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_CHA_CONJ') != '0':
+        for i in range(1, n - 1):
+            p, t, u = toks[i - 1], toks[i], toks[i + 1]
+            if (t.surface in ('ちゃ', 'じゃ') and t.pos == '助詞' and (t.pos_sub or '').startswith('接続助詞')
+                    and u.pos == '接続詞' and p.end == t.start and t.end == u.start):
+                out.append((p.start, u.end))
+    # 命令形の動詞に直に続く格助詞 を（にも**つねれを**お送り: 見積もり の打ち違い）。命令形の後ろには を は来ない。
+    # 引用（「頑張れ」を）はかぎ括弧を挟むので掛からない（2026-12-08 補正担当）。CN_ODD_JOINS_IMPERATIVE_WO=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_IMPERATIVE_WO') != '0':
+        for i in range(n - 1):
+            t, u = toks[i], toks[i + 1]
+            if (t.pos == '動詞' and (t.pos_sub or '').startswith('自立') and str(t.infl_form or '').startswith('命令')
+                    and u.surface == 'を' and u.pos == '助詞' and t.end == u.start):
+                out.append((t.start, u.end))
+    # 副詞に直に続く非自立の動詞＋て・た（ので**いさでって**ください: 手伝って の打ち違い）。非自立の動詞（いる・しまう・
+    # でる）は動詞の て形の後ろに付き、副詞の後ろには来ない（2026-12-08 補正担当）。CN_ODD_JOINS_ADV_AUX=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_ADV_AUX') != '0':
+        for i in range(1, n - 1):
+            p, t, u = toks[i - 1], toks[i], toks[i + 1]
+            if (p.pos == '副詞' and t.pos == '動詞' and (t.pos_sub or '').startswith('非自立') and len(t.surface) >= 2
+                    and u.surface in ('て', 'で', 'た', 'だ') and p.end == t.start and t.end == u.start):
+                out.append((p.start, u.end))
+    # 格助詞 を・が に直に続く格助詞か かな1字の接続詞（準備が**に**・プ氏を**で**働きます）。格助詞は重ならない。
+    # がって（面白がって・やがって）は 連語 で掛からない（2026-12-08 補正担当）。CN_ODD_JOINS_CASE_PAIR=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_CASE_PAIR') != '0':
+        for i in range(n - 1):
+            t, u = toks[i], toks[i + 1]
+            if not (t.surface in ('を', 'が') and t.pos == '助詞' and str(t.pos_sub or '').startswith('格助詞')
+                    and t.end == u.start):
+                continue
+            if ((u.pos == '助詞' and str(u.pos_sub or '').startswith('格助詞') and '連語' not in str(u.pos_sub or ''))
+                    or (u.pos == '接続詞' and len(u.surface) == 1 and 'ぁ' <= u.surface <= 'ん')):
+                a = toks[i - 1].start if i > 0 and toks[i - 1].end == t.start else t.start
+                out.append((a, u.end))
+    # 動詞の言い切りの後ろの終助詞1字に、さらに動詞＋て・た・ちゃう が続く所（置く**わすり**ちゃった: 置き忘れ の打ち違い）。
+    # 終助詞は文の終わりに付き、後ろに述語は来ない。作れるぞ いっ。のように後ろが動詞だけで終わる所は見ない
+    # （2026-12-08 補正担当）。CN_ODD_JOINS_FINAL_VERB=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_FINAL_VERB') != '0':
+        for i in range(1, n - 2):
+            p, t, u, w = toks[i - 1], toks[i], toks[i + 1], toks[i + 2]
+            if (p.pos == '動詞' and (p.pos_sub or '').startswith('自立') and str(p.infl_form or '').startswith('基本')
+                    and t.pos == '助詞' and str(t.pos_sub or '').startswith('終助詞') and len(t.surface) == 1
+                    and u.pos == '動詞' and (u.pos_sub or '').startswith('自立')
+                    and ((w.pos == '動詞' and (w.pos_sub or '').startswith('非自立')) or w.surface in ('て', 'で', 'た', 'だ'))
+                    and p.end == t.start and t.end == u.start and u.end == w.start):
+                out.append((t.start, u.end))
+    # 接頭詞 ご・御 に直に続く2字以上の形容詞・動詞（**ごすく**欄・**御混ぜ**て）。ご・御 は名詞に付き、用言には付かない
+    # （ごきげん の き のような1字の切れ端は見ない）（2026-12-08 補正担当）。CN_ODD_JOINS_GO_YOUGEN=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_GO_YOUGEN') != '0':
+        for i in range(n - 1):
+            t, u = toks[i], toks[i + 1]
+            if (t.pos == '接頭詞' and t.surface in ('ご', '御') and t.end == u.start and len(u.surface) >= 2
+                    and (u.pos == '形容詞' or (u.pos == '動詞' and (u.pos_sub or '').startswith('自立')))
+                    and not _go_in_kana_run(toks, i)):
+                out.append((t.start, u.end))
+    # かな1字の動詞に直に続く接続詞（忘れ**ち追って**: 忘れちゃって の打ち違い）。1字の動詞の後ろに接続詞は続かない
+    # （2026-12-08 補正担当）。CN_ODD_JOINS_ONE_VERB_CONJ=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_ONE_VERB_CONJ') != '0':
+        for i in range(n - 1):
+            t, u = toks[i], toks[i + 1]
+            if (t.pos == '動詞' and len(t.surface) == 1 and 'ぁ' <= t.surface <= 'ん' and u.pos == '接続詞'
+                    and t.end == u.start):
+                out.append((t.start, u.end))
+    # 漢字か片仮名の名詞に直に続く助動詞 た（んか**セルた**: 名詞の後ろの た は だっ を挟む）。ひらがなの名詞（かす｜た）は
+    # かなの並びの切れ方なので見ない（2026-12-08 補正担当）。CN_ODD_JOINS_NOUN_TA=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_NOUN_TA') != '0':
+        for i in range(n - 1):
+            t, u = toks[i], toks[i + 1]
+            if (t.pos == '名詞' and u.pos == '助動詞' and u.surface == 'た' and t.end == u.start
+                    and all(_kanji(c) or 'ァ' <= c <= 'ヶ' or c == 'ー' for c in t.surface)):
+                out.append((t.start, u.end))
+    # 接続助詞 て・で に直に続く格助詞 が・を（切れてて**溶けてが**: 時計が の打ち違い）。が・を は名詞に付き、て形の後ろには
+    # 来ない（2026-12-08 補正担当）。CN_ODD_JOINS_TE_GA=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_TE_GA') != '0':
+        for i in range(n - 1):
+            t, u = toks[i], toks[i + 1]
+            if (t.surface in ('て', 'で') and t.pos == '助詞' and str(t.pos_sub or '').startswith('接続助詞')
+                    and u.surface in ('が', 'を') and u.pos == '助詞' and str(u.pos_sub or '').startswith('格助詞')
+                    and t.end == u.start):
+                a = toks[i - 1].start if i > 0 and toks[i - 1].end == t.start else t.start
+                out.append((a, u.end))
+    # 名詞に直に続く助動詞 だら（降りそう**だら**傘: だから の打ち違い）。だら は 死んだら・飲んだら のように動詞の
+    # 撥音便に付く形で、名詞の後ろには来ない（2026-12-08 補正担当）。CN_ODD_JOINS_NOUN_DARA=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_NOUN_DARA') != '0':
+        for i in range(1, n):
+            p, t = toks[i - 1], toks[i]
+            if t.surface == 'だら' and t.pos == '助動詞' and p.pos == '名詞' and p.end == t.start:
+                out.append((p.start, t.end))
+    # 五段動詞の音便でない連用形に直に続く て（世**擦りて**た・**待ちて**よ: 擦って・待って の打ち違い）。五段の連用形は
+    # て の前で音便になり（サ行の 話して は除く）、正しい文には出ない（2026-12-08 補正担当、正しい文の束 約1万4千行で0行）。
+    # CN_ODD_JOINS_GODAN_TE=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_GODAN_TE') != '0':
+        _u = {'い': 'う', 'き': 'く', 'ぎ': 'ぐ', 'ち': 'つ', 'に': 'ぬ', 'び': 'ぶ', 'み': 'む', 'り': 'る'}
+        for i in range(1, n):
+            p, t = toks[i - 1], toks[i]
+            sf = p.surface or ''
+            if (t.surface == 'て' and p.end == t.start and p.pos == '動詞' and p.pos_sub == '自立'
+                    and getattr(p, 'infl_form', '') == '連用形' and len(sf) >= 2 and sf[-1] in _u
+                    and getattr(p, 'base_form', '') == sf[:-1] + _u[sf[-1]]):
+                out.append((p.start, t.end))
+    # 引用の って に直に続く接続助詞 て・で（ちょっと**見ってて**: 待ってて の打ち違い）。って の後ろは言い切りか
+    # 助詞・動詞で、接続助詞 て は来ない（2026-12-08 補正担当、正しい文の束 約1万4千行で0行）。前の語も含める。
+    # CN_ODD_JOINS_TTE_TE=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_TTE_TE') != '0':
+        for i in range(1, n):
+            p, t = toks[i - 1], toks[i]
+            if (p.surface == 'って' and p.pos_sub == '格助詞:連語' and t.surface in ('て', 'で')
+                    and t.pos_sub == '接続助詞' and p.end == t.start):
+                a = toks[i - 2].start if i > 1 and toks[i - 2].end == p.start else p.start
+                out.append((a, t.end))
+    # 助動詞の語幹 そ（そう の う が抜けた形）に直に続く助動詞（なんで**そな**ニラ: そんなに の打ち違い）。語幹は そう で
+    # 書き、そ＋助動詞 は正しい文には出ない（2026-12-09 補正担当、正しい文の束 約1万4千行で0行）。後ろの語も含める。
+    # CN_ODD_JOINS_SO_AUX=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_SO_AUX') != '0':
+        for i in range(1, n):
+            p, t = toks[i - 1], toks[i]
+            if (p.surface == 'そ' and str(p.pos_sub or '').startswith('特殊:助動詞語幹') and t.pos == '助動詞'
+                    and p.end == t.start):
+                b = toks[i + 1].end if i + 1 < n and toks[i + 1].start == t.end and toks[i + 1].pos != '助詞' else t.end
+                out.append((p.start, b))
+    # 用言の未然形に直に続く助動詞 らしい（**打てらしい**: 新しい の打ち違い）。らしい は
+    # 言い切りの形（打つらしい・来たらしい）に付き、未然形には付かない。名詞にもなる表記（晴れらしい）は除く（2026-12-09 補正担当、正しい文の束
+    # 約1万4千行で0行）。CN_ODD_JOINS_RASHII=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_RASHII') != '0':
+        for i in range(1, n):
+            p, t = toks[i - 1], toks[i]
+            f = str(getattr(p, 'infl_form', '') or '')
+            if (t.pos == '助動詞' and (t.surface or '').startswith('らし') and p.pos in ('動詞', '形容詞')
+                    and p.end == t.start and f.startswith('未然') and not _surface_is_noun(p.surface)):
+                out.append((p.start, t.end))
+    # 用言の言い切りでない形に直に続く接続助詞 し（切れて**てし**消す: 切れてて時計 の打ち違い）。並べる し は言い切りの
+    # 形（寒いし・行くし・来たし）に付く（2026-12-10 補正担当、正しい文の束 約1万4千行で前は言い切りの形だけ）。
+    # 後ろの語も含める。CN_ODD_JOINS_SHI_NONFINAL=0 で前のまま。用言が漢字で終わる切れ（自走し: 走 を体言接続と読んだ解析の
+    # 切り違い）は見ない（2026-12-10 写し比べ、CN_ODD_JOINS_SHI_KANA_END=0 で前のまま）
+    if os.environ.get('CN_ODD_JOINS_SHI_NONFINAL') != '0':
+        for i in range(1, n):
+            p, t = toks[i - 1], toks[i]
+            f = str(getattr(p, 'infl_form', '') or '')
+            if (t.surface == 'し' and str(t.pos_sub or '').startswith('接続助詞') and p.pos in ('動詞', '形容詞')
+                    and p.end == t.start and f and not f.startswith('基本')
+                    and (os.environ.get('CN_ODD_JOINS_SHI_KANA_END') == '0' or 'ぁ' <= (p.surface or ' ')[-1] <= 'ゖ')):
+                b = toks[i + 1].end if i + 1 < n and toks[i + 1].start == t.end and toks[i + 1].pos != '助詞' else t.end
+                out.append((p.start, b))
+    # 自立の動詞の連用形に直に続く助詞 か（四角の**しれか**: 試験 の打ち違い）。問いの か は言い切りの形（行くか・来たか）に
+    # 付き、連用形には付かない。名詞にもなる表記（休みか）は除く（2026-12-10 補正担当、正しい文の束 約1万4千行で0行）。
+    # CN_ODD_JOINS_VERB_KA=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_VERB_KA') != '0':
+        for i in range(1, n):
+            p, t = toks[i - 1], toks[i]
+            f = str(getattr(p, 'infl_form', '') or '')
+            if (t.surface == 'か' and t.pos == '助詞' and p.pos == '動詞' and str(p.pos_sub or '').startswith('自立')
+                    and p.end == t.start and f.startswith('連用') and not _surface_is_noun(p.surface)):
+                out.append((p.start, t.end))
+    # 助詞が文法で重ならない並び（準備**がに**・美術館**でを**・案**へが**・三氏**はから**・重いん**もで**）。格助詞 が・を の
+    # 後の格助詞、で の後の を・が・に、へ の後の が・を、語に直に続く係助詞 は・も の後の格助詞（が は除く: 誰もが・
+    # 引いた語＋はが）。連語・引用の と・より（これはより良い）は見ない（2026-12-10 補正担当、正しい文の束 約1万4千行で0行）。
+    # CN_ODD_JOINS_PARTICLE_STACK=0 で前のまま
+    if os.environ.get('CN_ODD_JOINS_PARTICLE_STACK') != '0':
+        for i in range(1, n):
+            p, t = toks[i - 1], toks[i]
+            ps, ts = str(p.pos_sub or ''), str(t.pos_sub or '')
+            if (p.end != t.start or p.pos != '助詞' or t.pos != '助詞' or not ts.startswith('格助詞')
+                    or '連語' in ts or '引用' in ts or t.surface == 'より'):
+                continue
+            hit = False
+            if ps.startswith('格助詞') and '連語' not in ps:
+                hit = (p.surface in ('が', 'を') or (p.surface == 'で' and t.surface in ('を', 'が', 'に'))
+                       or (p.surface == 'へ' and t.surface in ('が', 'を')))
+            elif ps.startswith('係助詞') and p.surface in ('は', 'も') and t.surface != 'が' and i >= 2:
+                q = toks[i - 2]
+                hit = q.end == p.start and q.pos not in ('記号', '助詞')
+            if hit:
+                out.append((p.start, t.end))
     return out
+
+
+def _surface_is_noun(surface):
+    """表記が辞書に名詞としても在るか（晴れ: 晴れらしい は 名詞＋らしい で正しい）。"""
+    try:
+        from morphology import dictionary_inflections
+        return any(str(r[0]).startswith('名詞') for r in (dictionary_inflections(surface) or ()))
+    except Exception:
+        return True
+
+
+def _go_in_kana_run(toks, i):
+    """接頭詞 ご の前が、助詞・記号・行の頭でなく、かなの語に直に続く（すくろーる**ご**のみえた: 後 を かなで打った並び）か。
+    かなの並びの中の ご は 後 の読みで、名詞に付く接頭詞ではない（2026-12-09 写しアプリの比べ 861、紫が別の所の
+    すくろーる → すくロール を呼んだ）。CN_ODD_JOINS_GO_KANA_RUN=0 で見ない"""
+    import os
+    if os.environ.get('CN_ODD_JOINS_GO_KANA_RUN') == '0' or i == 0:
+        return False
+    p = toks[i - 1]
+    if p.end != toks[i].start or p.pos in ('助詞', '記号'):
+        return False
+    return bool(p.surface) and all('ぁ' <= c <= 'ん' or c == 'ー' or 'ァ' <= c <= 'ヶ' for c in p.surface)
 
 
 def _adj_also_noun(surface):
@@ -5053,10 +5294,26 @@ def _leftover_letter_runs(line):
         prev = half(line[i - 1]) if i > 0 else ''
         if (run.isalpha() and run.islower() and left
                 and not (prev and prev.isascii() and prev not in ' \t')
-                and not _english_word(run)):
+                and not _english_word(run)
+                and not _variable_letter(line, i, j, half)):
             out.append((i, j))
         i = j
     return out
+
+
+def _variable_letter(line, i, j, half):
+    """1字の英字が、行の別の所にも1字だけで立っている（順位k・kの整数値）。式の変数の書き方で、打ち残しではない
+    （打ち残しの英字が同じ行で2度、ほかの英字に付かずに残ることはまず無い）。2026-12-06 補正担当、写しのタブの正しい文。
+    CN_LEFTOVER_VARIABLE=0 で前のまま"""
+    if j - i != 1 or __import__('os').environ.get('CN_LEFTOVER_VARIABLE') == '0':
+        return False
+    ch = half(line[i])
+
+    def lone(k):
+        a = half(line[k - 1]) if k > 0 else ''
+        b = half(line[k + 1]) if k + 1 < len(line) else ''
+        return not (a.isascii() and a.isalnum()) and not (b.isascii() and b.isalnum())
+    return any(k != i and half(line[k]) == ch and lone(k) for k in range(len(line)))
 
 
 def _english_word(run):
@@ -6673,6 +6930,14 @@ def _impossible_kana_spans(line, toks):
                         and (toks[_k - 1].surface[:1] in 'おご'
                              or (_k >= 2 and toks[_k - 2].pos == '接頭詞' and toks[_k - 2].surface in ('お', 'ご', '御')))):
                     continue
+            # サ変の名詞＋する（引っ越し｜した・話し｜し合う でない）: 名詞の終わりの字と する の し が並んだだけで、余りでは
+            # ない（2026-12-06 補正担当、作った例 先月引っ越しした に紫）。CN_DOUBLE_SAHEN_SURU=0 で前のまま
+            if __import__('os').environ.get('CN_DOUBLE_SAHEN_SURU') != '0':
+                _k = next((k for k, u in enumerate(toks) if u.start == i), None)
+                if (_k is not None and _k >= 1 and toks[_k].pos == '動詞' and toks[_k].base_form == 'する'
+                        and toks[_k - 1].end == i and toks[_k - 1].pos == '名詞'
+                        and (toks[_k - 1].pos_sub or '').startswith('サ変接続') and toks[_k - 1].has_reading):
+                    continue
             ts2 = list(morphology.tokenize(line[:i] + line[i + 1:]))
             a = next((u for u in ts2 if u.start <= i - 1 < u.end), None)
             if a is None or not a.has_reading or not (
@@ -6865,7 +7130,34 @@ def _rare_without_homophone(line, sp, dict_index):
             return False
         if q.pos == '名詞' and len(q.surface) >= 2 and _kanji_seq(q.surface) == q.surface:
             return True
+        # サ変の名詞＋する（跋扈する・跋扈せしめる）も語として続く所（2026-12-07 補正担当、写しのタブの正しい文に紫）。
+        # CN_RARE_NO_HOMOPHONE_SURU=0 で前のまま
+        if (os.environ.get('CN_RARE_NO_HOMOPHONE_SURU') != '0' and (t.pos_sub or '').startswith('サ変接続')
+                and q.pos == '動詞' and (q.base_form == 'せしめる'
+                                         or (q.base_form == 'する' and q.surface in ('する', 'し', 'すれ', 'しろ', 'せよ', 'さ')))):
+            return True
         return (t.pos_sub or '') == '形容動詞語幹' and q.surface == 'な'
+    except Exception:
+        return False
+
+
+def _clause_join_merged(line, toks, i):
+    """活用の合わない続きの印 toks[i]（からき）が、用言の言い切りのすぐ後ろで 接続助詞（から・ので・けど）と次の字を
+    1語に読んだもの（つよい｜からき｜を）なら印にしない。接続助詞の後ろを読み直して、紫の無いかなの並びの時だけ
+    （2026-12-10 正しい文の担当、作った正しい文 かぜがつよいからきをつけて に紫）。CN_RARE_CLAUSE_JOIN=0 で前のまま"""
+    import os
+    if os.environ.get('CN_RARE_CLAUSE_JOIN') == '0' or i < 1:
+        return False
+    t, p = toks[i], toks[i - 1]
+    if p.end != t.start or p.pos not in ('形容詞', '動詞', '助動詞') or str(p.infl_form or '') != '基本形':
+        return False
+    w = next((w for w in ('けれど', 'から', 'ので', 'けど', 'のに') if t.surface.startswith(w) and len(t.surface) > len(w)), None)
+    if not w:
+        return False
+    rest = line[t.start + len(w):]
+    try:
+        import pos_grammar
+        return bool(rest) and not pos_grammar.odd_kana_spans(rest)
     except Exception:
         return False
 
@@ -6894,9 +7186,30 @@ def _mark_rare_clauses(result, line, options):
     spans = [sp for sp in spans if not _rare_without_homophone(line, sp, options.get('dict_index'))]
     spans += _rare_kanji_join(toks)
     spans = [sp for sp in spans if not _everyday_example_noun(line[sp[0]:sp[1]])]
+    # 稀の表に在っても、AI がふだんの文章の語と判定した語（一語・補語・船首・肝要）は紫にしない（2026-12-09 正しい文の
+    # 紫の担当、rare_everyday）。CN_RARE_AI_EVERYDAY=0 で前のまま
+    try:
+        import rare_everyday
+        spans = [sp for sp in spans if not rare_everyday.is_everyday(line[sp[0]:sp[1]])]
+    except Exception:
+        pass
     spans = [sp for sp in spans if not _prefix_noun_parts(line[sp[0]:sp[1]])]
+    # 稀の表の2字のサ変の名詞が、漢字2字以上の名詞にすぐ続いて1つの複合語を作る所（線形｜補間して）は、IME が
+    # 複合語ごと変換した専門の語で、同じ読みの身近な語の選び違いではない（2026-12-06 うにのタイピング検査）。
+    # CN_RARE_COMPOUND_TAIL=0 で前のまま
+    if __import__('os').environ.get('CN_RARE_COMPOUND_TAIL') != '0':
+        def _compound_tail(sp):
+            k = next((i for i, t in enumerate(toks) if t.start == sp[0]), None)
+            if not k:
+                return False
+            p, t = toks[k - 1], toks[k]
+            return (p.end == t.start and p.pos == '名詞' and str(p.pos_sub or '') == '一般' and len(p.surface) >= 2
+                    and _kanji_seq(p.surface) == p.surface and not _restricted_face(p.surface)
+                    and str(t.pos_sub or '').startswith('サ変'))
+        spans = [sp for sp in spans if not _compound_tail(sp)]
     # 文法で確かな印（活用の形が合わない続き: 閑雅**て**・角**煮ください**・初める**た**）は、直せなくても紫を残す
-    sure = [(toks[i].start, toks[i + 1].end) for i in sorted(_conjugation_mismatch(toks)) if i + 1 < len(toks)]
+    sure = [(toks[i].start, toks[i + 1].end) for i in sorted(_conjugation_mismatch(toks)) if i + 1 < len(toks)
+            and not _clause_join_merged(line, toks, i)]
     sure += _odd_joins(toks)
     # 打った読みの上の文法で確かな印（きりがないよう**な**も→霧が内容名も）も、直せなければ文節に紫（#80）
     # 送り仮名・付属語のかなが漢字になった形で、戻しが採れなかったもの（迷うなら紫）
@@ -6975,6 +7288,34 @@ def _settle_clause_forms(result, line, forms, options, decisions, weak=False, st
     return result
 
 
+def _no_verb_te_at(text, pos):
+    """text の pos 辺りに 名詞＋の＋動詞＋て の並び（設計の見して）が在るか。在ればその動詞の頭の位置を返す。"""
+    import morphology
+    try:
+        toks = list(morphology.tokenize(text))
+    except Exception:
+        return None
+    for i in range(1, len(toks) - 2):
+        a, no, v, te = toks[i - 1], toks[i], toks[i + 1], toks[i + 2]
+        if (no.surface == 'の' and no.pos == '助詞' and a.pos == '名詞' and v.pos == '動詞'
+                and te.surface == 'て' and v.end == te.start and v.start <= pos < v.end + 1):
+            return v.start
+        if (no.surface == 'の' and no.pos == '助詞' and a.pos == '名詞' and v.pos == '動詞'
+                and i + 3 < len(toks) and toks[i + 2].pos == '動詞' and toks[i + 3].surface == 'て'
+                and v.start <= pos < toks[i + 2].end):
+            return v.start
+    return None
+
+
+def _keeps_no_verb_te(line, corrected, lo):
+    """読み直しの形が、元の行の 名詞＋の＋動詞＋て（設計の見して: の の後ろに動詞の て形は続かない）を、動詞を
+    別の動詞に替えただけで残すか。文の形の打ち違いを直していないので、1打の読み替えの決め手にならない
+    （2026-12-06 うにの変換タブ: PC の IME の記録の行で 見して → 越して）。CN_CLAUSE_NO_VERB_TE=0 で前のまま。"""
+    if __import__('os').environ.get('CN_CLAUSE_NO_VERB_TE') == '0':
+        return False
+    return _no_verb_te_at(line, lo) is not None and _no_verb_te_at(corrected, lo) is not None
+
+
 def _accept_clause_form(result, line, corrected, lo, hi, face, options, decisions, weak=False, stray=False,
                         doubt=False):
     import corrector
@@ -7009,6 +7350,8 @@ def _accept_clause_form(result, line, corrected, lo, hi, face, options, decision
         if accepted is None or tuple(accepted[:3]) != item[:3]:
             return None
     if _new_conjugation_mismatch(line, corrected):
+        return None
+    if _keeps_no_verb_te(line, corrected, lo):
         return None
     blocks = getattr(decisions, 'blocks', None)
     if callable(blocks) and (blocks(line, corrected) or any(

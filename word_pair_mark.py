@@ -69,6 +69,20 @@ def _faces_b(surf, rd, dict_index):
     return sorted({f for f in pool if f != surf and _kanji_any(f) and not _variant(surf, f)})
 
 
+def _jm_word(surf):
+    """つないだ形が JMdict の名詞に1語として在る（医院長・病院長）。分類語彙表・身近さの表に無くても辞書に在る語なので
+    造語ではなく、同じ読みの別の語（委員長）へ替えない（2026-12-10 正しい文(2)、同音異義語(2) の作り文
+    医院長に会う。CN_WORD_PAIR_JM_WORD=0 で前のまま）。"""
+    import os
+    if os.environ.get('CN_WORD_PAIR_JM_WORD') == '0':
+        return False
+    try:
+        import context_skeleton
+        return surf in context_skeleton._jm_nouns()
+    except Exception:
+        return False
+
+
 def _kun_read_kango(a, b):
     """漢字だけの組（1字の名詞＋1字の接尾）で、名詞の字を訓で読んだ読みしか無い所。どの字にも音読みがあるなら、辞書に
     無い漢語（音で読む2字の語）を形態素が字ごとに分けて訓で読んだだけで、打った読みは別（その読みから作った候補は
@@ -115,7 +129,7 @@ def propose(text, dict_index):
             continue
         if b.pos == '名詞' and (b.pos_sub or '').startswith('接尾') and _kanji_any(b.surface):
             surf = a.surface + b.surface
-            if S.codes(surf) or K.known_usage_tier(surf) is not None:
+            if S.codes(surf) or K.known_usage_tier(surf) is not None or _jm_word(surf):
                 continue
             if _kun_read_kango(a, b):
                 continue
@@ -152,6 +166,32 @@ def _sure(done, s, e, face):
         return False
 
 
+def _on_on_pair(text, s, e):
+    """[s, e) の組が、漢字だけの名詞（点・下位）＋漢字1字の接尾（間・群）で、どちらも音読み。音で読む漢語に生きた
+    接尾（間・群・中）が付いた形は、辞書に無くても書き手の造った語のことが多い（点間・下位群: 写しのタブの正しい文）。
+    打った読みの1語（転換・海軍）は IME が先に出す語で、わざわざ分けた形を IME の選び違いと決めつけない。
+    置いても決め手ありにせず、紫に留める（2026-12-06 補正担当。CN_WORD_PAIR_ON_ON=0 で前のまま）。
+    訓の語＋接尾（待ち＋外）は IME の切り違いの跡なのでこれまでどおり。"""
+    import os
+    if os.environ.get('CN_WORD_PAIR_ON_ON') == '0':
+        return False
+    try:
+        import morphology
+        import kanji_onkun as O
+        if not O.available():
+            return False
+        toks = [t for t in morphology.tokenize(text) if s <= t.start and t.end <= e]
+    except Exception:
+        return False
+    if len(toks) != 2:
+        return False
+    a, b = toks
+    if not (a.surface and b.surface and all(_kanji_any(c) for c in a.surface + b.surface)):
+        return False
+    ra, rb = _hira(a.reading or ''), _hira(b.reading or '')
+    return bool(ra and rb and O.is_on_reading(a.surface, ra) and O.is_on_reading(b.surface, rb))
+
+
 def _to_original(line, done, s, e):
     """done の [s, e) を line の位置に戻す（その範囲はほかの補正が触っていない所）。"""
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, done, line, autojunk=False).get_opcodes():
@@ -186,7 +226,7 @@ def repair_line(line, result, store, dict_index, decided=()):
         if len(faces) == 1:
             new = new[:s] + faces[0] + new[e:]
             details.append([done[s:e], faces[0], '語の組'])
-            if _sure(done, s, e, faces[0]):
+            if _sure(done, s, e, faces[0]) and not _on_on_pair(done, s, e):
                 sure_n += 1
                 continue
         odd_add.append(org)

@@ -45,6 +45,14 @@ def _loanish(sub):
     return False
 
 
+def _lone_head(line, r0):
+    """平仮名の並びが行頭か、空白・記号のすぐ後ろから始まる（並びの前に付く語が無い）。"""
+    if r0 == 0:
+        return True
+    c = line[r0 - 1]
+    return not (c.isalnum() or '一' <= c <= '鿿' or c == '々')
+
+
 def fix(line, result, store):
     if not _on() or not isinstance(line, str) or not isinstance(result, dict):
         return result
@@ -105,6 +113,11 @@ def fix(line, result, store):
                     if ('ぁ' <= sub[0] <= 'ゖ') and r0 + i in func_at and r0 + i in content_end \
                             and os.environ.get('CN_KANA_KATA_MIX_PARTICLE_HEAD') != '0':
                         continue
+                if i == 1 and _lone_head(line, r0) and os.environ.get('CN_KANA_KATA_MIX_LONE_HEAD') != '0':
+                    # 平仮名の並びの頭の1字だけを残して後ろを外来語にする形（よ｜かったー → よカッター・う｜にゅーん）。
+                    # 並びの前に語が無ければ、残る1字は前の語に付く助詞にもなれず、元の並びは平仮名の言葉（良かったー）
+                    # （2026-12-06 補正担当、写しのタブの正しい文）。CN_KANA_KATA_MIX_LONE_HEAD=0 で前のまま
+                    continue
                 w = _kata(sub)
                 target = vocab.get(LW.katakana_to_hiragana(w))
                 a, b = r0 + i, r0 + j

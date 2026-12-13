@@ -105,12 +105,46 @@ def keep(line, result):
         out['details'] = [d for d in result.get('details') or ()
                           if not (len(d) >= 2 and isinstance(d[0], str) and isinstance(d[1], str) and d[0]
                                   and any(d[0] in g for g in glossed) and d[0] in new)]
+    src = {k: result.get(k) for k in ('odd_spans', 'unsure_spans', 'odd_reasons') if k in result}
+    if reverted and os.environ.get('CN_READING_GLOSS_REMAP') != '0':
+        # 書き換えを戻した行では、紫の位置は書き換えた文の位置なので戻した文の位置に移す。直した文の並びの費用で
+        # 付けた紫（直した後も不自然）は書き換えた文で測ったものなので外す（2026-12-06 補正担当、写しアプリの比べ:
+        # 読みがなの書き換えを戻した行に、関係の無い所の紫が1字ずれて残っていた）。CN_READING_GLOSS_REMAP=0 で前のまま
+        try:
+            import fixed_still_odd as _F
+            drop = (_F.REASON,)
+        except Exception:
+            drop = ()
+        m = difflib.SequenceMatcher(None, text, new, autojunk=False).get_opcodes()
+
+        def _mv(x):
+            a, b = x[0], x[1]
+            for tag, i1, i2, j1, j2 in m:
+                if tag == 'equal' and i1 <= a and b <= i2:
+                    return [j1 + a - i1, j1 + b - i1] + list(x[2:])
+            return None
+        bad_spans = {tuple(r[:2]) for r in result.get('odd_reasons') or () if len(r) >= 3 and r[2] in drop}
+        for k, v in list(src.items()):
+            moved = []
+            for x in v or ():
+                if not (len(x) >= 2 and isinstance(x[0], int)):
+                    moved.append(x)
+                    continue
+                if tuple(x[:2]) in bad_spans:
+                    continue
+                y = _mv(x)
+                if y is not None:
+                    moved.append(type(x)(y) if isinstance(x, tuple) else y)
+            src[k] = moved
+        ranges_t = ranges
+    else:
+        ranges_t = ranges
     for key in ('odd_spans', 'unsure_spans'):
-        if key in result:
-            out[key] = [x for x in result.get(key) or () if not (len(x) >= 2 and isinstance(x[0], int) and _hit(x, ranges))]
-    if 'odd_reasons' in result:
-        out['odd_reasons'] = [x for x in result.get('odd_reasons') or ()
-                              if not (len(x) >= 2 and isinstance(x[0], int) and _hit(x, ranges))]
+        if key in src:
+            out[key] = [x for x in src[key] or () if not (len(x) >= 2 and isinstance(x[0], int) and _hit(x, ranges_t))]
+    if 'odd_reasons' in src:
+        out['odd_reasons'] = [x for x in src['odd_reasons'] or ()
+                              if not (len(x) >= 2 and isinstance(x[0], int) and _hit(x, ranges_t))]
     return out
 
 

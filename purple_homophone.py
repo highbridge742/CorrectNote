@@ -178,6 +178,8 @@ def respell(line, result, run):
                 break
             if _na_before_suru(text, tok, f):
                 continue
+            if _compound_unknown(text, tok, f):
+                continue
             tries += 1
             new = text[:tok.start] + f + text[tok.end:]
             try:
@@ -195,6 +197,43 @@ def respell(line, result, run):
         text = text[:tok.start] + f + text[tok.end:]
         out = _rebuild(line, out, text, tok, f)
     return out
+
+
+def _compound_unknown(text, tok, face):
+    """替える語が前後の漢字の語と続いて1つの語の続き（浄化｜町）を作るとき、替えた続き（上下町）が一般の文に出ない語
+    （ime_reconvert._rank が 800 以上で、分類語彙表にも JMdict の名詞にも無い）なら候補にしない。部品だけを身近な同じ読みの語に替えると、続きは書き手の語
+    （城下町 の打ち違い）とも違う別の語になる（2026-12-10 正しい文(2)、同音異義語(2) の作り文 浄化町を歩く → 上下町）。
+    CN_PH_COMPOUND_KNOWN=0 で前のまま"""
+    if os.environ.get('CN_PH_COMPOUND_KNOWN') == '0':
+        return False
+    try:
+        from morphology import tokenize
+        import ime_reconvert as R
+        toks = list(tokenize(text))
+    except Exception:
+        return False
+    kan = lambda t: t.pos in ('名詞', '接頭詞') and t.surface and all(_kanji(c) for c in t.surface)
+    k = next((i for i, t in enumerate(toks) if t.start == tok.start and t.end == tok.end), None)
+    if k is None:
+        return False
+    i = k
+    while i > 0 and kan(toks[i - 1]) and toks[i - 1].end == toks[i].start:
+        i -= 1
+    j = k
+    while j + 1 < len(toks) and kan(toks[j + 1]) and toks[j + 1].start == toks[j].end:
+        j += 1
+    if i == k and j == k:
+        return False
+    whole = text[toks[i].start:tok.start] + face + text[tok.end:toks[j].end]
+    if R._rank(whole) < 800:
+        return False
+    # 順位の表に無い語でも、分類語彙表・JMdict の名詞に在る続き（駐車場・注意事項）は知られた語
+    try:
+        import semantic_class
+        import context_skeleton
+        return not (semantic_class.codes(whole) or whole in context_skeleton._jm_nouns())
+    except Exception:
+        return True
 
 
 def _variant(tok, face):

@@ -388,6 +388,49 @@ def _near_fix(line, text, where):
     return any(x < b and y > a for x, y in changed)
 
 
+def _kana_line_explained_same_reading(line, text):
+    """かなだけで打った行（漢字・片仮名が無い）が、かなの文法で全部説明が付き（pos_grammar.odd_kana_spans が無い）、
+    書き換えが全部 かなを同じ読みの漢字に置いただけ（ちょっとまってね → 待ってね）なら、打ち違いの直しは無い。直した後の
+    行の費用の高さは、かなと漢字の混ざり方のせいで、直しの崩れの手がかりにならない（2026-12-10 正しい文の紫の担当、
+    作ったかなだけの正しい文 ちょっと待ってね・おなか空いたなあ に紫）。CN_FSO_KANA_LINE_SAME_READING=0 で前のまま"""
+    if os.environ.get('CN_FSO_KANA_LINE_SAME_READING') == '0':
+        return False
+    if not line or any('一' <= c <= '鿿' or 'ァ' <= c <= 'ヺ' for c in line):
+        return False
+    try:
+        import pos_grammar
+        if pos_grammar.odd_kana_spans(line):
+            return False
+        if same_reading_line(line, text):
+            return True
+        return _wago_verb_only(line, text)
+    except Exception:
+        return False
+
+
+def _wago_verb_only(line, text):
+    """書き換えが全部 wago_verb の「和語の動詞を漢字に」（読みから表記を選んだ置き換え、すいた → 空いた）で、逆に
+    戻すと元の行になるか。解析が漢字の読みを別に取る（空い を あい）と same_reading_line は外れるが、置き換えは同じ
+    読みの表記を選んだもの（2026-12-10 正しい文の紫の担当、作ったかなだけの正しい文 おなかすいたなあ に紫）。
+    CN_FSO_KANA_LINE_WAGO_VERB=0 で前のまま"""
+    if os.environ.get('CN_FSO_KANA_LINE_WAGO_VERB') == '0':
+        return False
+    det = _ORIG_DET[0]
+    if not det or not all(isinstance(d, (list, tuple)) and len(d) >= 3 and d[2] == '和語の動詞を漢字に'
+                          and isinstance(d[0], str) and d[0] and all('ぁ' <= c <= 'ゖ' for c in d[0])
+                          and isinstance(d[1], str) for d in det):
+        return False
+    back = text
+    for d in det:
+        if back.count(d[1]) != 1:
+            return False
+        back = back.replace(d[1], d[0])
+    return back == line
+
+
+_ORIG_DET = [None]
+
+
 def _only_same_reading(line, text):
     """書き換えが全部、かなを同じ読みの漢字に置いただけ（みずをのむ → みずを飲む）か。読みが変わらないので打ち違いの
     直しではなく、直した後の文の費用（かなのまま残る和語の名詞で高い）は直しの良し悪しの手がかりにならない
@@ -526,6 +569,13 @@ def _mark(line, result):
         return result
     if _only_same_reading(line, text) and _kept_kana_cost_only(result, text):
         return result
+    _ORIG_DET[0] = result.get('details')
+    try:
+        explained = _kana_line_explained_same_reading(line, text)
+    finally:
+        _ORIG_DET[0] = None
+    if explained:
+        return result
     if _spelling_only_mixed(line, text):
         return result
     # 直しがどれも 謙譲の お＋動詞の連用形＋する の形に同じ読みの動詞を置いたもの（honorific_stem: 作った例 お町します →
@@ -533,6 +583,11 @@ def _mark(line, result):
     # 誤変換タブ）。CN_FSO_HONORIFIC_STEM=0 で前のまま
     det = [d for d in result.get('details') or () if isinstance(d, (list, tuple)) and len(d) >= 3]
     if det and all(d[2] == 'お＋動詞＋する' for d in det) and os.environ.get('CN_FSO_HONORIFIC_STEM') != '0':
+        return result
+    # 直しがどれも 語の組（髪に書く → 紙に書く）で、同じ読みの語を置いただけなら、組の決め手で直した行で、行の費用の
+    # 高さ（短い行で重く出る）は見ない（2026-12-06 うにの変換タブ）。CN_FSO_COLLOC_SAME=0 で前のまま
+    if (det and all(d[2] == '語の組' for d in det) and os.environ.get('CN_FSO_COLLOC_SAME') != '0'
+            and _same_line_reading(line, text)):
         return result
     _ORIG[0] = line
     try:
@@ -645,6 +700,24 @@ EATS_REASON = '直すと前の語の後ろの助詞が無くなるので、書�
 STILL_ODD_REASON = '打った漢字を直しても、その所がまだ不自然なので、書き換えずに紫だけにしました'
 
 
+def _kana_part_particle(line, i1, i2):
+    """line[i1:i2] のかなの字が、元の行の解析で助詞の語（寝ぐせ｜で｜髪）にそっくり収まるか。IME の変換の残り
+    （入力茶う の う）のような語でないかなは、打ち違いの直し（入力中）の所なので戻さない。"""
+    try:
+        from morphology import tokenize
+        toks = list(tokenize(line))
+    except Exception:
+        return False
+    kana = [k for k in range(i1, i2) if 'ぁ' <= line[k] <= 'ゖ']
+    if not kana:
+        return False
+    for k in kana:
+        t = [u for u in toks if u.start <= k < u.end]
+        if not t or t[0].pos != '助詞' or t[0].start < i1 or t[0].end > i2:
+            return False
+    return True
+
+
 def _still_odd_back(line, result):
     """打った漢字（IME で確定した漢字だけの所）を書き換えたのに、直した所に紫がまだ掛かっているなら、直しは文を
     良くしていないので元の字に戻して紫だけにする（2026-11-25 補正担当、正しい文2000行の壊した行: 客間に→客に・
@@ -658,6 +731,7 @@ def _still_odd_back(line, result):
     ops = [o for o in difflib.SequenceMatcher(None, line, text, autojunk=False).get_opcodes() if o[0] != 'equal']
     if not ops:
         return None
+    good = []
     for _tag, i1, i2, j1, j2 in ops:
         src = line[i1:i2]
         # 打ったかなを同じ字数のかなに替えた所も、直した所に紫が残るなら戻す（2026-11-28 補正担当・例文の正しい文:
@@ -671,11 +745,67 @@ def _still_odd_back(line, result):
                         # 書き換えていた（2026-11-29 検査の全タブ比べ）。CN_FSO_BACK_KANA_SYMBOL=0 で batch753 のまま
                         or (os.environ.get('CN_FSO_BACK_KANA_SYMBOL') != '0' and text[j1:j2]
                             and all(__import__('unicodedata').category(c)[0] in 'PS' for c in text[j1:j2]))))
-        if not src or not (all('一' <= c <= '鿿' or c in '々' for c in src) or kana_ok):
-            return None
+        # 打った漢字とかなをまたいで替えた所（で髪 → 手紙）も、直した所に紫が残るなら戻す（2026-12-06 補正担当、
+        # うに 誤判定タブ: 寝ぐせで髪が → 寝ぐせ手紙が＋紫）。既定はオフ（CN_FSO_BACK_MIXED=1 で使う）: 寝ぐせ は
+        # 交ぜ書きの読み（batch838）で直り、これは などの下場合 → などにした場合 の良い直しまで戻した（839 の写し比べ）
+        mixed_ok = (os.environ.get('CN_FSO_BACK_MIXED') == '1' and src and any('一' <= c <= '鿿' for c in src)
+                    and all('一' <= c <= '鿿' or c in '々' or 'ぁ' <= c <= 'ゖ' for c in src)
+                    and _kana_part_particle(line, i1, i2))
+        if not src or not (all('一' <= c <= '鿿' or c in '々' for c in src) or kana_ok or mixed_ok):
+            good.append(False)
+            continue
         # 紫が直した所そのものに重なる（隣に付くだけの紫は別の所の印なので見ない）
-        if not any((a < j2 and j1 < b) if j2 > j1 else (a < j1 < b) for a, b in odd):
+        # 字を消しただけの直し（差釣れ → 差れ）は、消した所に接する紫も直した所の紫に数える（2026-12-06 補正担当、
+        # 写しのタブ: 打った漢字を消した後ろに紫が残っていた）。CN_FSO_BACK_DELETE_EDGE=0 で前のまま
+        edge = os.environ.get('CN_FSO_BACK_DELETE_EDGE') != '0'
+        good.append(any((a < j2 and j1 < b) if j2 > j1 else ((a <= j1 <= b) if edge else (a < j1 < b))
+                        for a, b in odd))
+    if not all(good):
+        # 一部の直しだけが当たる行（説明ぶん→説明文 は良い直し、差釣れ→差れ には紫）は、当たる所だけ戻す。ほかの直しに
+        # 紫が掛かっていない時だけ（2026-12-06 補正担当、写しのタブ）。CN_FSO_BACK_PARTIAL=0 で前のまま
+        if os.environ.get('CN_FSO_BACK_PARTIAL') == '0' or not any(good):
             return None
+        # 戻すのは漢字を消しただけの所だけ（漢字をかなに替えた所 出→で は他の直しと組の直しのことがある・束 one_slip-155）
+        if any(g and j2 > j1 for g, (_tag, i1, i2, j1, j2) in zip(good, ops)):
+            return None
+        for g, (_tag, i1, i2, j1, j2) in zip(good, ops):
+            if not g and any((a < j2 and j1 < b) if j2 > j1 else (a <= j1 <= b) for a, b in odd):
+                return None
+        parts, marks, at, pos = [], [], 0, 0
+        for g, (_tag, i1, i2, j1, j2) in zip(good, ops):
+            parts.append(text[at:j1])
+            pos += j1 - at
+            piece = line[i1:i2] if g else text[j1:j2]
+            if g:
+                marks.append((pos, pos + max(len(piece), 1)))
+            parts.append(piece)
+            pos += len(piece)
+            at = j2
+        parts.append(text[at:])
+        new = ''.join(parts)
+        keep = [x for x in result.get('odd_reasons') or () if not any(
+            (x[0] < m[1] and m[0] < x[1]) for m in [(o[3], max(o[4], o[3] + 1)) for g, o in zip(good, ops) if g])]
+        # 戻した所の後ろの紫は位置がずれるので、戻した字数の差で移す
+        def mv(p):
+            d = 0
+            for g, (_tag, i1, i2, j1, j2) in zip(good, ops):
+                if g and j2 <= p:
+                    d += (i2 - i1) - (j2 - j1)
+            return p + d
+        kept = [(mv(x[0]), mv(x[1]), x[2]) for x in keep if len(x) >= 3
+                and not any(o[3] <= x[0] <= o[4] for g, o in zip(good, ops) if g)]
+        ops2 = [o for o in difflib.SequenceMatcher(None, line, new, autojunk=False).get_opcodes() if o[0] != 'equal']
+        out = dict(result)
+        reasons = kept + [(m0, m1, STILL_ODD_REASON) for m0, m1 in marks]
+        out.update({'corrected': new, 'changed': new != line, 'spans': [[o[3], o[4]] for o in ops2],
+                    'original_spans': [[o[1], o[2]] for o in ops2],
+                    'details': [d for d in result.get('details') or () if not (
+                        isinstance(d, (list, tuple)) and len(d) >= 2 and isinstance(d[1], str)
+                        and (d[1] not in new or d[0] in [line[o[1]:o[2]] for g, o in zip(good, ops) if g]))],
+                    'odd_spans': [[r[0], r[1]] for r in reasons], 'odd_reasons': reasons})
+        out.pop('unsure_spans', None)
+        return out
+
     marks = [(o[1], max(o[2], o[1] + 1)) for o in ops]
     out = dict(result)
     out.update({'corrected': line, 'changed': False, 'spans': [], 'original_spans': [], 'details': [],

@@ -184,12 +184,27 @@ def _noun_count(toks, a, b):
         return False
     if not (y.surface[:1] in _KANJI_NUM or y.surface[:1].isdigit()) or y.pos != '名詞':
         return False
-    if not (str(y.pos_sub or '').startswith('数') or _dict_entries(y.surface)):
+    loose = os.environ.get('CN_ODD_REASON_NOUN_COUNT_LOOSE') != '0'
+    if not (str(y.pos_sub or '').startswith('数') or _dict_entries(y.surface)
+            or (loose and y.surface[:1].isdigit() and len(y.surface) > 1 and getattr(y, 'has_reading', True))):
         return False
     n = toks.index(x)
-    for z in toks[max(0, n - 1):n] + toks[n + 2:n + 3]:
+    for k, z in enumerate(toks[max(0, n - 1):n] + toks[n + 2:n + 3]):
+        # 数の後ろの断定の助動詞（星五つ｜です・でした）も、数え方の言い切り（2026-12-10 正しい文の紫の担当、作った正しい文
+        # レビューの 星五つでした）。CN_ODD_REASON_NOUN_COUNT_COPULA=0 で前のまま
+        if (z.start >= x.end and z.pos == '助動詞' and z.surface[:1] in ('で', 'だ')
+                and os.environ.get('CN_ODD_REASON_NOUN_COUNT_COPULA') != '0'):
+            continue
         if z.pos not in ('助詞', '記号') and z.surface.strip():
-            return False
+            # 数字で書いた数（5つ・2個）の前後は、数えた物の名詞の頭（炭酸＋湯2個）・数の後ろの 中（5つ中4つ）・
+            # 読みの無い記号（＋）でもよい。数字の数は打ち違いで出来ない（2026-12-06 補正担当、写しのタブの正しい文:
+            # 商品名の 炭酸湯2個・レビューの 星5つ中5つ）。CN_ODD_REASON_NOUN_COUNT_LOOSE=0 で前のまま
+            before = z.end == x.start
+            ok = loose and y.surface[:1].isdigit() and (
+                (before and z.pos == '名詞' and not str(z.pos_sub or '').startswith(('数', '接尾')))
+                or (not before and (str(z.pos_sub or '').startswith('非自立') or not getattr(z, 'has_reading', True))))
+            if not ok:
+                return False
     return True
 
 

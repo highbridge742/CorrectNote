@@ -170,7 +170,7 @@ class KeepRestore(unittest.TestCase):
         r = K.keep(line, {'corrected': '山田号と進む', 'details': [['して', 'と', '紫の所の打ち違い']]})
         self.assertEqual(r['corrected'], line)
         self.assertEqual(r['odd_spans'], [(2, 5)])
-        with _Env(CN_DICT_WORD_KEEP_RESTORE='0'):
+        with _Env(CN_DICT_WORD_KEEP_RESTORE='0', CN_DICT_WORD_KEEP_ODD_BACK='0'):
             r = K.keep(line, {'corrected': '山田号と進む', 'details': [['して', 'と', '紫の所の打ち違い']]})
             self.assertFalse(r.get('odd_spans'))
 
@@ -3047,7 +3047,10 @@ class CleanPurple767(unittest.TestCase):
 class PairChoice767(unittest.TestCase):
     def test_one_char_noun_purple_only(self):
         import pair_choice as P
-        self.assertIn((0, 1, None), P.propose('液から歩いて三分の店です。'))
+        # 12-10 変換ミスの担当: すぐ隣の組が十分在る所は直す（CN_PAIR_ONE_FIX）。切ると前のまま紫だけ
+        self.assertIn((0, 1, '駅'), P.propose('液から歩いて三分の店です。'))
+        with _Env(CN_PAIR_ONE_FIX='0'):
+            self.assertIn((0, 1, None), P.propose('液から歩いて三分の店です。'))
         self.assertFalse([m for m in P.propose('駅から歩いて三分の店です。') if m[1] - m[0] == 1])
         with _Env(CN_PAIR_ONE_CHAR='0'):
             self.assertFalse([m for m in P.propose('液から歩いて三分の店です。') if m[1] - m[0] == 1])
@@ -3581,7 +3584,7 @@ class LatticeOneFamiliarRare796(unittest.TestCase):
         places, doubts = L.propose('よるにぎゅうにゅうをのむ', None, None)
         self.assertIn((3, 9, '牛乳'), places)
         self.assertEqual(doubts, [])
-        with _Env(CN_LATTICE_ONE_FAMILIAR_RARE='0'):
+        with _Env(CN_LATTICE_ONE_FAMILIAR_RARE='0', CN_LATTICE_AMBIG_CASE_PAIR='0'):
             places, doubts = L.propose('よるにぎゅうにゅうをのむ', None, None)
             self.assertEqual(doubts, [(3, 9)])
 
@@ -3890,7 +3893,10 @@ class SameReadArrow806(unittest.TestCase):
     def test_same_reading_pair(self):
         import literal_examples as L
         self.assertTrue(L._arrow_pair_ranges('- はるかぜ → 春かぜ'))
-        self.assertEqual(L._arrow_pair_ranges('てきがい ⇒ まちがい'), [])
+        # 読みの違う組は左（打ち違いの例）を守らない。右（正しい形）だけ守る（2026-12-10 CN_LITERAL_ARROW_RIGHT）
+        self.assertEqual(L._arrow_pair_ranges('てきがい ⇒ まちがい'), [(7, 11)])
+        with _Env(CN_LITERAL_ARROW_RIGHT='0'):
+            self.assertEqual(L._arrow_pair_ranges('てきがい ⇒ まちがい'), [])
         # 2字以上の漢字の並びは語の読みで見る（字ごとの読みをつないだ がく｜こう は通さない）
         self.assertFalse(L._kanji_reads_as('学校', 'がくこう'))
         self.assertTrue(L._kanji_reads_as('学校', 'がっこう'))
@@ -3927,6 +3933,820 @@ class ArrowKanaFace809(unittest.TestCase):
         r = G._arrow_kana_face('がっくう ⇒ がっこう', {'corrected': '学校 ⇒ がっこう'})
         self.assertEqual(r.get('corrected'), '学校 ⇒ がっこう')
 
+
+class Miss813(unittest.TestCase):
+    def test_interjection_te(self):
+        import pos_seq_odd as P
+        P.INTERJ_SPANS.clear()
+        line = '畑に毎日池おやっている'
+        found = [f[:2] for f in P.spots(line)]
+        self.assertTrue(any(line[a:b].startswith('おやっ') for a, b in found))
+        self.assertIn(line, P.INTERJ_SPANS)
+
+    def test_aux_mizen_then_word(self):
+        # 助動詞の未然形（だら）のすぐ後ろに名詞が来たら紫（作った例）。正しい だろう・たらいい には付かない
+        import pos_seq_odd as m
+        self.assertTrue(any('だら' in r and '傘' in r for _, _, r in m.spots('雨が止みそうだら傘を置く')))
+        for ok in ('明日は雨だろう', '行ったらいいよ', '書かれた本を読む', '嘘だろ...'):
+            self.assertFalse(any(r.startswith(('「だろ」', '「たら」', '「れ」')) for _, _, r in m.spots(ok)), ok)
+        with mock.patch.dict('os.environ', {'CN_POS_SEQ_AUX_MIZEN': '0'}):
+            self.assertFalse(any('だら' in r for _, _, r in m.spots('雨が止みそうだら傘を置く')))
+
+    def test_katakana_split(self):
+        import pos_seq_odd as P
+        # 既定オフ（辞書に無い正しい片仮名の語に紫が付く）。CN_POS_SEQ_KATA_SPLIT=1 で見る
+        self.assertFalse(any('語として' in f[2] for f in P.spots('ソトーチを買った')))
+        with mock.patch.dict('os.environ', {'CN_POS_SEQ_KATA_SPLIT': '1'}):
+            self.assertTrue(any('語として' in f[2] for f in P.spots('ソトーチを買った')))
+            self.assertFalse(any('語として' in f[2] for f in P.spots('ボタンメニューで表示オフにしておく。')))
+
+    def test_noun_kana_verb_core(self):
+        import keyslip_window as K, morphology
+        for line in ('遅くなったので、そろそろお暇いたします。', 'リンゴを一束ください。'):
+            toks = list(morphology.tokenize(line))
+            self.assertFalse(any(k == False and toks[i].surface in ('暇', '束') for i, j, k in K._cores(line, toks)), line)
+        # 既定オフ（名詞＋身近な平仮名の動詞の正しい文を書き換えた・作った例）
+        line = '箱を一つずつ机の上で包みなおし、棚まとめてしまう'
+        toks = list(morphology.tokenize(line))
+        with mock.patch.dict('os.environ', {'CN_KEYSLIP_NOUN_KANA_VERB': ''}):
+            self.assertFalse(any(k == False and toks[i].surface == '棚' for i, j, k in K._cores(line, toks)))
+
+
+class Tab1206(unittest.TestCase):
+    def test_kata_one_bracket_term(self):
+        # 開き括弧のすぐ後ろの片仮名1字＋漢字2字以上の名詞は用語の書き方（作った例）
+        import broken_shape as b
+        self.assertFalse(any('片仮名1字' in r for _, _, r in b.spans('文法では「ウ動詞」と呼ぶ')))
+        self.assertFalse(any('片仮名1字' in r for _, _, r in b.spans('この形（ウ音便）を使う')))
+        with mock.patch.dict('os.environ', {'CN_KATA_ONE_BRACKET_TERM': '0'}):
+            self.assertTrue(any('片仮名1字' in r for _, _, r in b.spans('文法では「ウ動詞」と呼ぶ')))
+
+    def test_acronym_among_latin(self):
+        # ほかの英字の語が2つ以上ある行の、知らない大文字の並びは直さない（作った例）
+        import loanword
+        self.assertEqual(loanword.find_miskeyed_acronym('Foo · Bar · YRL', None), [])
+        self.assertEqual(loanword.find_miskeyed_acronym('YRLは', None), [(0, 3, 'URL')])
+        with mock.patch.dict('os.environ', {'CN_ACRONYM_AMONG_LATIN': '0'}):
+            self.assertEqual(loanword.find_miskeyed_acronym('Foo · Bar · YRL', None), [(12, 15, 'URL')])
+
+    def test_leftover_variable_letter(self):
+        # 同じ1字の英字が行に2度、1字だけで立つのは式の変数（作った例）
+        import last_keystroke as l
+        self.assertEqual(l._leftover_letter_runs('長さはn。ここでnは正の数'), [])
+        self.assertEqual(l._leftover_letter_runs('かいgを送った'), [(2, 3)])
+
+    def test_lattice_reading_head_and_quote(self):
+        # かな＋（漢字…）の読みの見出し・「」の中のかなだけは漢字にしない（作った例）
+        import kana_lattice_place as k
+        line = 'かいぎ（会議、懐疑）'
+        self.assertTrue(k._kept_kana_form(line, (0, 3, '会議')))
+        line = '読みは「かいぎ」です'
+        self.assertTrue(k._kept_kana_form(line, (4, 7, '会議')))
+        self.assertFalse(k._kept_kana_form('明日はかいぎです', (3, 6, '会議')))
+        with mock.patch.dict('os.environ', {'CN_LATTICE_READING_HEAD': '0', 'CN_LATTICE_QUOTED_KANA': '0'}):
+            self.assertFalse(k._kept_kana_form('かいぎ（会議、懐疑）', (0, 3, '会議')))
+
+    def test_stray_latin_variable(self):
+        # 同じ1字の英字が行に2度、1字だけで立つのは式の変数。紫にしない（作った例）
+        import correction_entry as ce
+        r = ce._mark_stray_latin('長さはn。ここでnは正の数', {'corrected': '長さはn。ここでnは正の数'})
+        self.assertFalse(r.get('odd_spans'))
+
+    def test_chunk_variable_letter(self):
+        # 語句の中で1度きりの1字の英字も、行の別の所に1字で立つなら変数。単体の答えで消さない（作った例）
+        import chunk_alone as c
+        line = '長さはn。（ここでnは正の数）'
+        self.assertTrue(c._touches_variable(line, 6, 14, 'ここでは正の数'))
+        self.assertFalse(c._touches_variable('長さは。（ここでnは正の数）', 5, 13, 'ここでは正の数'))
+        with mock.patch.dict('os.environ', {'CN_LEFTOVER_VARIABLE': '0'}):
+            self.assertFalse(c._touches_variable(line, 6, 14, 'ここでは正の数'))
+
+    def test_counter_head_word(self):
+        # 数字＋かなの頭がもう辞書の1語（1つ）なら、残りの付属語ごと別の助数詞にしない（作った例）
+        import numeric_counter_slip as N
+        line = '理由の1つで、話が変わる'
+        self.assertTrue(N._number_word_head(line, 3, 4, 6))
+        self.assertFalse(N._number_word_head('1998るんの夏', 0, 4, 6))
+
+    def test_kana_head_gloss(self):
+        # かなの見出し＋（その読みの漢字の語、…）のかなは守る（作った例）
+        import literal_examples as L
+        t = 'せいか（成果、生花）'
+        self.assertEqual([t[a:b] for a, b in L.kana_head_gloss_ranges(t)], ['せいか'])
+        self.assertEqual(L.kana_head_gloss_ranges('明日はかいぎ（10時）です'), [])
+        with mock.patch.dict('os.environ', {'CN_LITERAL_KANA_HEAD': '0'}):
+            self.assertEqual(L.kana_head_gloss_ranges(t), [])
+
+    def test_keyslip_head_word_rarer(self):
+        # 辞書の名詞＋接尾1字の用語を、頭の名詞より珍しい1語に替えない（作った例）
+        import keyslip_window as K
+        self.assertTrue(K._head_word_rarer('副詞句', '福徳'))
+        self.assertFalse(K._head_word_rarer('下記中', '確認'))
+        with mock.patch.dict('os.environ', {'CN_KEYSLIP_HEAD_RARER': '0'}):
+            self.assertFalse(K._head_word_rarer('副詞句', '福徳'))
+
+    def test_gloss_skips_aside(self):
+        # 語 (注記)（よみ）の よみ も読みの書き添えと見る（作った例）
+        import literal_examples as L
+        t = '会議 (注)（かいぎ）'
+        self.assertEqual([t[a:b] for a, b in L.native_reading_gloss_ranges(t)], ['かいぎ'])
+        with mock.patch.dict('os.environ', {'CN_LITERAL_GLOSS_SKIP_ASIDE': '0'}):
+            self.assertIsNone(L._before_aside('資料 (注)（しりょう）', 6))   # 別の行（控えに当たらないよう）
+
+    def test_kana_kata_lone_head(self):
+        # 行頭の平仮名の並びの頭1字だけを残して外来語にしない（作った例）
+        import kana_kata_mix as K
+        self.assertTrue(K._lone_head('よかったー', 0))
+        self.assertTrue(K._lone_head('- うにゅーん', 2))
+        self.assertFalse(K._lone_head('私はこーひー', 1))
+
+    def test_noun_count_digits(self):
+        # 数字で書いた数（2個・5つ）の前後が名詞の頭・中・記号でも、物と数を並べた数え方（作った例）
+        import odd_reason_fill as O
+        t = 'オレンジ果汁3本+おまけ'
+        toks = list(tokenize(t))
+        a = t.index('果汁')
+        hit = [k for k in toks if k.start == a]
+        if hit and hit[0].surface == '果汁':
+            self.assertTrue(O._noun_count(toks, a, a + 4))
+            with mock.patch.dict('os.environ', {'CN_ODD_REASON_NOUN_COUNT_LOOSE': '0'}):
+                self.assertFalse(O._noun_count(toks, a, a + 4))
+
+    def test_symbol_as_object(self):
+        # 記号＋を・に＋動詞は記号そのものを話す書き方。記号＋の＋名詞は打ち違いの跡のまま（作った例）
+        import broken_shape as b
+        self.assertTrue(b._symbol_as_object('#を押す', 1))
+        self.assertFalse(b._symbol_as_object('#の色', 1))
+        with mock.patch.dict('os.environ', {'CN_STRAY_SYMBOL_OBJECT': '0'}):
+            self.assertFalse(b._symbol_as_object('#を押す', 1))
+
+    def test_kata_one_list_term(self):
+        # 並べた語の区切りの後ろの片仮名1字＋漢字の用語（名詞・ウ動詞）も用語の書き方（作った例）
+        import broken_shape as b
+        self.assertFalse(any('片仮名1字' in r for _, _, r in b.spans('名詞・ウ動詞など')))
+        with mock.patch.dict('os.environ', {'CN_KATA_ONE_LIST_TERM': '0'}):
+            self.assertTrue(any('片仮名1字' in r for _, _, r in b.spans('名詞・ウ動詞など')))
+
+    def test_ya_rel_clause(self):
+        # や＋言い切りの形の動詞＋名詞（誤字や打つ順番）は名詞句を並べた形（作った例）
+        import broken_shape as b
+        self.assertFalse(any('助詞と動詞' in r for _, _, r in b.spans('誤字や打つ順番を直す')))
+        with mock.patch.dict('os.environ', {'CN_BROKEN_YA_REL_CLAUSE': '0'}):
+            self.assertTrue(any('助詞と動詞' in r for _, _, r in b.spans('誤字や打つ順番を直す')))
+
+    def test_symbol_after_aux_end(self):
+        # 言い切りの助動詞＋記号＋名詞（行けない＝欠席）は句を名詞に結ぶ書き方。助詞＋記号は打ち違いの跡のまま（作った例）
+        import broken_shape as b
+        self.assertFalse(b._symbol_splits_word('行けない＝欠席', 4, 5))
+        self.assertTrue(b._symbol_splits_word('家に＝透けて', 2, 3))
+
+    def test_ir_suffix_after_unit(self):
+        # 閉じ括弧・英字のすぐ後ろの接尾の漢字1字（（店）毎・abc 等）は稀な語の紫にしない（作った例）
+        import ime_reconvert as I
+        self.assertTrue(I._suffix_after_unit('（店）毎に', (3, 4)))
+        self.assertTrue(I._suffix_after_unit('abc 等の', (4, 5)))
+        self.assertFalse(I._suffix_after_unit('店毎に', (1, 2)))
+        with mock.patch.dict('os.environ', {'CN_IR_SUFFIX_AFTER_UNIT': '0'}):
+            self.assertFalse(I._suffix_after_unit('（店）毎に', (3, 4)))
+
+    def test_word_pair_on_on(self):
+        # 音読みの漢語＋音読みの接尾（点＋間）は決め手ありにしない。訓の語＋接尾（待ち＋外）はこれまでどおり（作った例）
+        import word_pair_mark as W
+        import kanji_onkun as O
+        if O.available():
+            self.assertTrue(W._on_on_pair('二つの点間の距離', 3, 5))
+            self.assertFalse(W._on_on_pair('待ち外の補正', 0, 3))
+            with mock.patch.dict('os.environ', {'CN_WORD_PAIR_ON_ON': '0'}):
+                self.assertFalse(W._on_on_pair('二つの点間の距離', 3, 5))
+
+    def test_prefixed_word_fit(self):
+        # 接頭詞＋名詞が辞書の語（異＋文化）なら、後ろの名詞だけを述語と比べない（作った例）
+        import semantic_fit as F
+        toks = list(tokenize('異文化を持つ'))
+        i = next(k for k, t in enumerate(toks) if t.surface == '文化')
+        if toks[i - 1].pos == '接頭詞':
+            self.assertTrue(F._prefixed_word(toks, i))
+            with mock.patch.dict('os.environ', {'CN_SF_PREFIXED_WORD': '0'}):
+                self.assertFalse(F._prefixed_word(toks, i))
+
+    def test_paired_symbol_open(self):
+        # 囲みの記号の開きの側（後ろに同じ並びが在る）も文の途中の記号にしない（作った例）
+        import broken_shape as b
+        line = 'アプリは**完全に動く**します'
+        self.assertEqual(b.spans(line), [])
+        with mock.patch.dict('os.environ', {'CN_STRAY_SYMBOL_PAIRED_OPEN': '0'}):
+            self.assertTrue(any('記号' in r for _, _, r in b.spans(line)))
+
+    def test_frame_guard_orig_everyday(self):
+        # 戻した元の名詞が漢字だけの身近な語で を／に の前なら紫を残さない（作った例）
+        import correction_entry as c
+        r = {'corrected': '机の生地に着く', 'changed': True, 'odd_spans': [], 'odd_reasons': []}
+        self.assertEqual(c._frame_guard('机の端に着く', dict(r))['odd_spans'], [])
+        with mock.patch.dict('os.environ', {'CN_FRAME_GUARD_ORIG_EVERYDAY': '0'}):
+            self.assertNotEqual(c._frame_guard('机の端に着く', dict(r))['odd_spans'], [])
+
+    def test_head_suffix_adverbial_noun(self):
+        # 副詞可能の自立の名詞でもある字（後: あと）は文節の頭の接尾の崩れにしない。的 はこれまでどおり（作った例）
+        import ime_reconvert as I
+        self.assertTrue(I._also_free_noun('後'))
+        self.assertFalse(I._also_free_noun('的'))
+        with mock.patch.dict('os.environ', {'CN_RECONVERT_HEAD_SUFFIX_ADV': '0'}):
+            self.assertFalse(I._also_free_noun('後'))
+
+    def test_head_particle_pair_after_space(self):
+        # 行の頭の空白の後ろの助詞と語の組だけの紫は、空白の無い行と同じく外す（作った例）
+        import head_particle_keep as H
+        line = ' を発動した'
+        r = {'corrected': line, 'odd_spans': [(1, 4)], 'odd_reasons': [(1, 4, '「を」と「発動」は続けて置けない')]}
+        self.assertEqual(H.keep_head(line, dict(r))['odd_spans'], [])
+        with mock.patch.dict('os.environ', {'CN_HEAD_PARTICLE_PAIR_SPACE': '0'}):
+            self.assertEqual(H.keep_head(line, dict(r))['odd_spans'], [(1, 4)])
+
+    def test_affix_example_quote(self):
+        # 〜・- で切れ目を示したかなのかぎ括弧は語の一部の形の例として守る（作った例）
+        import literal_examples as L
+        self.assertEqual(L.affix_example_ranges('語尾が「〜くて」になる'), [(4, 7)])
+        self.assertEqual(L.affix_example_ranges('「たか-」と書く'), [(1, 4)])
+        self.assertEqual(L.affix_example_ranges('「くて」になる'), [])
+        with mock.patch.dict('os.environ', {'CN_LITERAL_AFFIX_QUOTE': '0'}):
+            self.assertEqual(L.affix_example_ranges('語尾が「〜くて」になる'), [])
+
+    def test_close_bracket_listed(self):
+        # / で区切った記号の一覧の閉じ括弧は、開きの無い閉じ括弧にしない（作った例）
+        import pos_seq_odd as P
+        line = '記号は ！/）/？ などです'
+        self.assertFalse(any('がありません' in r for _, _, r in P.spots(line)))
+        with mock.patch.dict('os.environ', {'CN_POS_SEQ_CLOSE_LISTED': '0'}):
+            self.assertTrue(any('がありません' in r for _, _, r in P.spots(line)))
+
+    def test_char_list_ranges(self):
+        # 1字ずつを / . で並べた一覧と、1字だけのかぎ括弧は字そのものの話として守る。語の途中から始まる並びは見ない（作った例）
+        import literal_examples as L
+        self.assertEqual(L.char_list_ranges('隣は「か/き/く」です'), [(3, 8)])
+        self.assertEqual(L.char_list_ranges('「゛」の話'), [(1, 2)])
+        self.assertEqual(L.char_list_ranges('あいか/き/く'), [])
+        with mock.patch.dict('os.environ', {'CN_LITERAL_CHAR_LIST': '0'}):
+            self.assertEqual(L.char_list_ranges('隣は「か/き/く」です'), [])
+
+    def test_kata_one_term_pair(self):
+        # 同じ漢字の名詞に別の片仮名1字を付けた形が行に2つ在れば用語の並び（作った例）
+        import broken_shape as b
+        line = 'それはア方式やイ方式で決める'
+        self.assertFalse(any('片仮名' in r for _, _, r in b.spans(line)))
+        with mock.patch.dict('os.environ', {'CN_KATA_ONE_TERM_PAIR': '0'}):
+            self.assertTrue(any('片仮名' in r for _, _, r in b.spans(line)))
+
+    def test_verb_then_easy_stem(self):
+        # 言い切りの動詞＋連用形＋にくい は読点を省いた並べ（作った例）
+        import correction_entry as c
+        toks = list(tokenize('床をつかむ滑りにくい靴'))
+        if [t.surface for t in toks][2:5] == ['つかむ', '滑り', 'にくい']:
+            self.assertTrue(c._verb_then_easy_stem(toks, 2, 7))
+            with mock.patch.dict('os.environ', {'CN_VERB_THEN_EASY_STEM': '0'}):
+                self.assertFalse(c._verb_then_easy_stem(toks, 2, 7))
+
+    def test_head_drop_verb_stem(self):
+        # 動詞の連用形でもある語＋動詞（組み｜合わさっ）は頭の1打の足しにしない（作った例）
+        import broken_shape as b
+        line = '部品と組み合わさって動く'
+        self.assertEqual(b._head_drop_spots(list(tokenize(line))), [])
+        with mock.patch.dict('os.environ', {'CN_HEAD_DROP_VERB_STEM': '0'}):
+            got = b._head_drop_spots(list(tokenize(line)))
+        self.assertEqual([g[2] for g in got], ['語の前に1字が混じっています'])
+
+    def test_noun_bare_adjective(self):
+        # 名詞＋形容詞の言い切り＋です（が を省いた話し言葉）は組だけの紫にしない（作った例）
+        import correction_entry as c
+        toks = list(tokenize('この洗剤いいですね'))
+        k = next((i for i, t in enumerate(toks) if t.surface == 'いい'), None)
+        if k is not None and toks[k - 1].pos == '名詞':
+            a, b = toks[k - 1].start, toks[k].end
+            self.assertTrue(c._noun_bare_adjective(toks, a, b))
+            with mock.patch.dict('os.environ', {'CN_NOUN_BARE_ADJECTIVE': '0'}):
+                self.assertFalse(c._noun_bare_adjective(toks, a, b))
+
+    def test_rare_compound_tail(self):
+        # 稀の表の2字のサ変の名詞が漢字2字以上の名詞に続く複合語は、迷いの紫にしない（作った例）
+        import last_keystroke as L
+        line = '画像補間して'
+        r = {'corrected': line, 'odd_spans': [], 'odd_reasons': []}
+        got = L._mark_rare_clauses(dict(r), line, {'input_method': 'kana'})
+        self.assertEqual(got.get('odd_spans'), [])
+        with mock.patch.dict('os.environ', {'CN_RARE_COMPOUND_TAIL': '0', 'CN_RARE_AI_EVERYDAY': '0'}):
+            got = L._mark_rare_clauses(dict(r), line, {'input_method': 'kana'})
+        self.assertIn((2, 4), [tuple(x[:2]) for x in got.get('odd_spans') or ()])
+
+    def test_kx_spoken_te(self):
+        # 1字の漢字の動詞＋して は、前が の でなければ話し言葉（見して＝見せて）として紫にしない（作った例）
+        import oddness as O
+        import corrector as C
+        tk = C.make_tokenizer(None)
+        self.assertEqual(O.is_odd_run('ちょっと見して', tk), [])
+        self.assertTrue(O.is_odd_run('図面の見して', tk))
+        with mock.patch.dict('os.environ', {'CN_KX_TE_SPOKEN': '0'}):
+            self.assertTrue(O.is_odd_run('ちょっと見して', tk))
+
+    def test_shift_carry(self):
+        # を のすぐ後ろの紫の小書きは Shift の離し遅れ: 清音に戻し後ろの語とつないで1語に（作った例）
+        import shift_carry as SC
+        line = '荷物をぉくる'
+        r = {'corrected': line, 'changed': False, 'odd_spans': [[2, 4]], 'odd_reasons': [[2, 4, 'x']]}
+        clean = lambda t: {'corrected': t, 'odd_spans': []}
+        self.assertEqual(SC.fix(line, dict(r), clean)['corrected'], '荷物を送る')
+        # 同じ読みの別の語が同じくらい身近なら紫のまま（よんで: 読んで・呼んで）
+        line2 = '私をょんで'
+        r2 = {'corrected': line2, 'odd_spans': [[1, 3]], 'odd_reasons': [[1, 3, 'x']]}
+        self.assertEqual(SC.fix(line2, dict(r2), clean)['corrected'], line2)
+        # 通し直した行にまだ紫が残るなら採らない
+        odd = lambda t: {'corrected': t, 'odd_spans': [[0, 1]]}
+        self.assertEqual(SC.fix(line, dict(r), odd)['corrected'], line)
+        with mock.patch.dict('os.environ', {'CN_SHIFT_CARRY': '0'}):
+            self.assertEqual(SC.fix(line, dict(r), clean)['corrected'], line)
+
+
+    def test_still_odd_back_partial(self):
+        # 2つの直しのうち、紫が接する漢字の消しだけを戻し、ほかの直しは残す（作った例）
+        import fixed_still_odd as F
+        line = '回答ぶん　送釣ります'
+        text = '回答文　送ります'
+        r = {'corrected': text, 'changed': True, 'details': [['ぶん', '文', 'x'], ['釣', '', 'x']],
+             'odd_spans': [[5, 6]], 'odd_reasons': [(5, 6, 'y')]}
+        got = F._still_odd_back(line, r)
+        self.assertEqual(got['corrected'], '回答文　送釣ります')
+        self.assertEqual([tuple(x[:2]) for x in got['odd_spans']], [(5, 6)])
+        with mock.patch.dict('os.environ', {'CN_FSO_BACK_PARTIAL': '0'}):
+            self.assertIsNone(F._still_odd_back(line, r))
+
+    def test_kana_run_probe_verb_spot(self):
+        # 頭の2字以下の名詞に ひらがなの自立の動詞が続く かなの並び（漢語のかなが割れた形）を試す所にする（作った例）
+        import kana_run_probe as K
+        self.assertEqual(K.verb_spots('防御がめいちゅうすいると'), [(3, 12, 9)])
+        self.assertEqual(K.verb_spots('防御がすごかった'), [])
+        with mock.patch.dict('os.environ', {'CN_KANA_RUN_PROBE_VERB': '0'}):
+            self.assertEqual(K.verb_spots('防御がめいちゅうすいると'), [])
+
+    def test_shift_double_yoon(self):
+        # ゃゅょ が2つ続く所は、どちらか1つを抜いて紫の出ない形が1つ（語に直る形）なら採る（作った例）
+        import shift_carry as SC
+        line = 'ちゅょうしゃ'
+        r = {'corrected': line, 'odd_spans': [[0, 3]], 'odd_reasons': [[0, 3, 'x']]}
+        def rerun(t):
+            return {'corrected': '駐車' if t == 'ちゅうしゃ' else t, 'odd_spans': []}
+        self.assertEqual(SC.double_yoon(line, dict(r), rerun)['corrected'], '駐車')
+        with mock.patch.dict('os.environ', {'CN_SHIFT_DOUBLE_YOON': '0'}):
+            self.assertEqual(SC.double_yoon(line, dict(r), rerun)['corrected'], line)
+
+    def test_shift_mark_unfixed(self):
+        # 、。・を のすぐ後ろの小書きが残れば紫（作った例）。字そのものを書いた所（、ゃ、）は見ない
+        import shift_carry as SC
+        r = SC.mark_unfixed('雨、ゃんだ', {'corrected': '雨、ゃんだ', 'odd_spans': [], 'odd_reasons': []})
+        self.assertEqual([tuple(x[:2]) for x in r['odd_spans']], [(1, 3)])
+        r = SC.mark_unfixed('ゃ、ゅ、ょ', {'corrected': 'ゃ、ゅ、ょ', 'odd_spans': [], 'odd_reasons': []})
+        self.assertEqual(r['odd_spans'], [])
+        with mock.patch.dict('os.environ', {'CN_SHIFT_CARRY_MARKS': '0'}):
+            r = SC.mark_unfixed('雨、ゃんだ', {'corrected': '雨、ゃんだ', 'odd_spans': [], 'odd_reasons': []})
+            self.assertEqual(r['odd_spans'], [])
+
+    def test_shift_carry_wo_after_mark(self):
+        # 記号のすぐ後ろの を は わ のキーの Shift の離し遅れとして読み直す（作った例）
+        import shift_carry as SC
+        self.assertEqual(list(SC._spots('雨、をたし', [(2, 3)])), [2])
+        self.assertEqual(SC._candidates('雨、をたし', 2, None)[0][1][0], 'わ')
+        with mock.patch.dict('os.environ', {'CN_SHIFT_CARRY_WO': '0'}):
+            self.assertEqual(list(SC._spots('雨、をたし', [(2, 3)])), [])
+
+    def test_fso_colloc_same_reading(self):
+        # 語の組で同じ読みの語を置いただけの直しは、直した後の行の費用で紫にしない（作った例）
+        import fixed_still_odd as F
+        r = {'corrected': '紙に書く', 'details': [['髪', '紙', '語の組']]}
+        with mock.patch.object(F, '_still_odd_fields', return_value=[(0, 1)]), \
+                mock.patch.object(F, '_has_context', return_value=True):
+            self.assertEqual(F._mark('髪に書く', dict(r)).get('corrected'), '紙に書く')
+            self.assertFalse(F._mark('髪に書く', dict(r)).get('odd_spans'))
+
+    def test_mazegaki_purple(self):
+        # 紫だけの行の交ぜ書きの語は辞書の語にして紫を外す（作った例）
+        import dict_word_keep as D
+        self.assertTrue(D._mazegaki_of('引っ越し', 'ひっ越し'))
+        self.assertTrue(D._mazegaki_of('歯磨き', '歯みがき'))
+        self.assertFalse(D._mazegaki_of('思い', '重い'))
+        r = {'corrected': '歯みがきが', 'odd_spans': [(1, 5)], 'odd_reasons': [(1, 5, 'x')]}
+        with mock.patch.object(D, 'mazegaki_spots', return_value=[(0, 4, 5, '歯磨き')]):
+            out = D.mazegaki_purple('歯みがきが', dict(r))
+            self.assertEqual(out['corrected'], '歯磨きが')
+            self.assertEqual(out['odd_spans'], [])
+            with mock.patch.dict('os.environ', {'CN_MAZEGAKI_PURPLE': '0'}):
+                self.assertIsNone(D.mazegaki_purple('歯みがきが', dict(r)))
+
+    def test_mazegaki_purple_fixed_line(self):
+        # 交ぜ書きの語とその次の語の中だけを書き換えて紫が残った行は、交ぜ書きの語にした行を採る（作った例）
+        import dict_word_keep as D
+        r = {'corrected': '歯磨けが', 'odd_spans': [(0, 3)], 'odd_reasons': [(0, 3, 'x')], 'details': [('みが', '磨け', 'x')]}
+        with mock.patch.object(D, 'mazegaki_spots', return_value=[(0, 4, 5, '歯磨き')]):
+            out = D.mazegaki_purple('歯みがきが', dict(r))
+            self.assertEqual(out['corrected'], '歯磨きが')
+            self.assertEqual(out['odd_spans'], [])
+            with mock.patch.dict('os.environ', {'CN_MAZEGAKI_PURPLE_FIXED': '0'}):
+                self.assertIsNone(D.mazegaki_purple('歯みがきが', dict(r)))
+
+    def test_double_sahen_suru(self):
+        # サ変の名詞の終わりの し と する の し が並ぶのは余りでない（作った例）
+        import last_keystroke as L
+        import morphology
+        line = '先月引っ越しした'
+        got = [m for m in L._impossible_kana_spans(line, list(morphology.tokenize(line))) if '余って' in m[2]]
+        self.assertEqual(got, [])
+
+    def test_odd_joins_te_suffix_tail(self):
+        # て の後ろが 漢字の名詞＋接尾の語 で終わる行（述語の略し）は紫にしない（作った例）
+        import last_keystroke as L
+        import morphology
+        self.assertEqual(L._odd_joins(list(morphology.tokenize('早めに直して負担減。'))), [])
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_TE_SUFFIX': '0'}):
+            self.assertTrue(L._odd_joins(list(morphology.tokenize('早めに直して負担減。'))))
+
+    def test_odd_joins_kana_word(self):
+        # かなで書いた語の中の が＋な（ひらがな）は 格助詞＋助動詞 の続きとして紫にしない（作った例）
+        import last_keystroke as L
+        import morphology
+        toks = list(morphology.tokenize('表 ひらがな変換'))
+        self.assertEqual(L._odd_joins(toks), [])
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_KANA_WORD': '0'}):
+            self.assertTrue(L._odd_joins(toks))
+
+    def test_de_shimasu_pair(self):
+        # 名詞＋で＋します の でし｜ます の組の紫は外す（作った例）
+        import noun_compound_purple as N
+        line = 'この部屋でします。'
+        r = {'corrected': line, 'odd_spans': [(4, 8)], 'odd_reasons': [(4, 8, '「でし」と「ます」は続けて置けない')]}
+        self.assertEqual(N.filter_result(line, dict(r))['odd_spans'], [])
+        with mock.patch.dict('os.environ', {'CN_DE_SHIMASU': '0'}):
+            self.assertTrue(N.filter_result(line, dict(r))['odd_spans'])
+
+    def test_counter_suffix_chain(self):
+        # 数＋助数詞の後ろの接尾の語どうしの組の紫は外す（作った例）
+        import noun_compound_purple as N
+        import morphology
+        toks = list(morphology.tokenize('案内（12ヶ国語版）'))
+        pairs = [(a.surface, b.surface) for a, b in zip(toks, toks[1:])
+                 if str(a.pos_sub or '').startswith('接尾') and str(b.pos_sub or '').startswith('接尾')]
+        for a, b in pairs:
+            self.assertTrue(N._counter_suffix_chain(toks, a, b))
+        with mock.patch.dict('os.environ', {'CN_COUNTER_SUFFIX_CHAIN': '0'}):
+            self.assertFalse(N._counter_suffix_chain(toks, '語', '版'))
+
+    def test_broken_kanji_run_verb(self):
+        # 漢字の並びの中の送り仮名の無い1字の動詞（解析が割った漢字の語）の後ろの1字は、言い切りの後ろの1字にしない（作った例）
+        import broken_shape as B
+        self.assertEqual([x for x in B.spans('高頻値') if '言い終わり' in x[2]], [])
+        with mock.patch.dict('os.environ', {'CN_BROKEN_KANJI_RUN_VERB': '0'}):
+            self.assertTrue([x for x in B.spans('高頻値') if '言い終わり' in x[2]])
+
+    def test_katakana_letter_named(self):
+        # 助詞の後ろで行の最後か助詞の前に立つカタカナ1字は、音の名指しとして紫にしない（作った例）
+        import oddness as O
+        import broken_shape as B
+        self.assertEqual(O.stray_katakana_letter_spans('終わりがエ'), [])
+        self.assertTrue(O.stray_katakana_letter_spans('これがエいね'))
+        self.assertEqual([x for x in B.spans('終わりがエで') if '片仮名1字' in x[2]], [])
+        with mock.patch.dict('os.environ', {'CN_KATA_LETTER_NAMED': '0'}):
+            self.assertTrue(O.stray_katakana_letter_spans('終わりがエ'))
+
+    def test_ksw_alt_read_purple(self):
+        # 窓の一番の戻し方が漢字の別の読みから作った形なら直さず紫（切り替えの確かめ・作った例は使わない）
+        import keyslip_window as K
+        src = open(K.__file__, encoding='utf-8').read()
+        self.assertIn('CN_KSW_ALT_READ_PURPLE', src)
+
+    def test_odd_joins_godan_te(self):
+        # 五段動詞の音便でない連用形＋て は紫、一段の 借りて・サ行の 話して は紫なし（作った例）
+        import last_keystroke as L
+        import morphology
+        self.assertTrue(L._odd_joins(list(morphology.tokenize('本を読みてた'))))
+        self.assertEqual(L._odd_joins(list(morphology.tokenize('本を借りてた'))), [])
+        self.assertEqual(L._odd_joins(list(morphology.tokenize('友達と話してた'))), [])
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_GODAN_TE': '0'}):
+            self.assertEqual(L._odd_joins(list(morphology.tokenize('本を読みてた'))), [])
+
+    def test_odd_joins_tte_te(self):
+        # 引用の って に直に続く接続助詞 て は紫、言い切りの って は紫なし（作った例）
+        import last_keystroke as L
+        import morphology
+        self.assertTrue(L._odd_joins(list(morphology.tokenize('少し見ってて'))))
+        self.assertEqual(L._odd_joins(list(morphology.tokenize('明日来るって'))), [])
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_TTE_TE': '0'}):
+            self.assertEqual(L._odd_joins(list(morphology.tokenize('少し見ってて'))), [])
+
+    def test_en_context_zipf(self):
+        # 英語で使われない語（名前の表にだけ在る語）は英文の証にしない（作った例）
+        import en_space as E
+        line = 'ein Hund, eine Katze'
+        s = line.index('eine')
+        with mock.patch.object(E, '_known', lambda w, store=None: w in ('hund', 'katze', 'the')):
+            self.assertFalse(E._english_context(line, s, s + 4, 'eine', None))
+            with mock.patch.dict('os.environ', {'CN_EN_CONTEXT_ZIPF': '0'}):
+                self.assertTrue(E._english_context(line, s, s + 4, 'eine', None))
+
+    def test_middot_keep(self):
+        # 記号の前の中黒を ？ に直した書き換えは戻す、行の終わりの ・ → ？ はそのまま（作った例）
+        import middot_keep as M
+        r = {'corrected': '箱？→で開く', 'changed': True, 'spans': [[1, 2]], 'original_spans': [[1, 2]],
+             'details': [['・', '？', '記号']], 'odd_reasons': [[1, 2, '直した後も不自然']]}
+        out = M.keep('箱・→で開く', r)
+        self.assertEqual(out['corrected'], '箱・→で開く')
+        self.assertEqual(out['odd_reasons'], [])
+        r2 = {'corrected': '本当？', 'changed': True, 'spans': [[2, 3]], 'details': [['・', '？', '記号']]}
+        self.assertEqual(M.keep('本当・', r2)['corrected'], '本当？')
+        with mock.patch.dict('os.environ', {'CN_MIDDOT_KEEP': '0'}):
+            self.assertEqual(M.keep('箱・→で開く', r)['corrected'], '箱？→で開く')
+
+    def test_broken_extra_sahen_head(self):
+        # 漢字1字の名詞＋サ変の名詞（句｜構成）は、前に置いた名詞の形でありうるので字を消さない（作った例）
+        import broken_shape as B
+        self.assertEqual(B.extra_chars('古文の句構成を見る'), [])
+        with mock.patch.dict('os.environ', {'CN_BROKEN_EXTRA_SAHEN_HEAD': '0'}):
+            self.assertEqual(B.extra_chars('古文の句構成を見る'), [(3, 4)])
+
+    def test_odd_joins_so_aux(self):
+        # 語幹 そ＋助動詞 は紫、そう＋助動詞 は紫なし（解析の並びを作って確かめる）
+        import last_keystroke as L
+        T = type('T', (), {})
+        def tok(sf, pos, sub, a):
+            t = T(); t.surface, t.pos, t.pos_sub, t.start, t.end = sf, pos, sub, a, a + len(sf)
+            t.infl_form, t.base_form, t.reading = '', sf, sf
+            return t
+        toks = [tok('なぜ', '副詞', '一般', 0), tok('そ', '名詞', '特殊:助動詞語幹', 2), tok('な', '助動詞', '', 3)]
+        self.assertIn((2, 4), L._odd_joins(toks))
+        ok = [tok('なぜ', '副詞', '一般', 0), tok('そう', '名詞', '特殊:助動詞語幹', 2), tok('な', '助動詞', '', 4)]
+        self.assertNotIn((2, 5), L._odd_joins(ok))
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_SO_AUX': '0'}):
+            self.assertNotIn((2, 4), L._odd_joins(toks))
+
+    def test_odd_joins_go_kana_run(self):
+        # かなの語に直に続く ご（後 をかなで打った並び）は接頭詞として見ない（解析の並びを作って確かめる）
+        import last_keystroke as L
+        T = type('T', (), {})
+        def tok(sf, pos, sub, a):
+            t = T(); t.surface, t.pos, t.pos_sub, t.start, t.end = sf, pos, sub, a, a + len(sf)
+            t.infl_form, t.base_form, t.reading = '', sf, sf
+            return t
+        run = [tok('ばった', '名詞', '一般', 0), tok('ご', '接頭詞', '名詞接続', 3), tok('とぶ', '動詞', '自立', 4)]
+        self.assertTrue(L._go_in_kana_run(run, 1))
+        after = [tok('が', '助詞', '格助詞:一般', 0), tok('ご', '接頭詞', '名詞接続', 1), tok('とぶ', '動詞', '自立', 2)]
+        self.assertFalse(L._go_in_kana_run(after, 1))
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_GO_KANA_RUN': '0'}):
+            self.assertFalse(L._go_in_kana_run(run, 1))
+
+    def test_odd_joins_rashii(self):
+        # 未然形＋らしい は紫、言い切り＋らしい は紫なし（作った例）
+        import last_keystroke as L
+        import morphology
+        self.assertTrue(L._odd_joins(list(morphology.tokenize('彼は字が書けらしい'))))
+        self.assertEqual(L._odd_joins(list(morphology.tokenize('彼は字が書けるらしい'))), [])
+        self.assertEqual(L._odd_joins(list(morphology.tokenize('明日は晴れらしい'))), [])
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_RASHII': '0'}):
+            self.assertEqual(L._odd_joins(list(morphology.tokenize('彼は字が書けらしい'))), [])
+
+    def test_odd_joins_shi_nonfinal(self):
+        # 言い切りでない形＋並べる し は紫、言い切り＋し は紫なし（作った例）
+        import last_keystroke as L
+        import morphology
+        self.assertTrue(L._odd_joins(list(morphology.tokenize('雨が降っててし寒い'))))
+        self.assertEqual(L._odd_joins(list(morphology.tokenize('雨が降ってるし寒い'))), [])
+        # 漢字で終わる切れ（解析の切り違い）は見ない（作った例）
+        self.assertEqual(L._odd_joins(list(morphology.tokenize('三日で自走し、戻った'))), [])
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_SHI_NONFINAL': '0'}):
+            self.assertEqual(L._odd_joins(list(morphology.tokenize('雨が降っててし寒い'))), [])
+
+    def test_odd_joins_verb_ka(self):
+        # 動詞の連用形＋か は紫、言い切り＋か・飲みかけ は紫なし（作った例）
+        import last_keystroke as L
+        import morphology
+        self.assertTrue(L._odd_joins(list(morphology.tokenize('週末におちかを読んだ'))))
+        self.assertEqual(L._odd_joins(list(morphology.tokenize('行くか戻るか迷う'))), [])
+        self.assertEqual(L._odd_joins(list(morphology.tokenize('飲みかけのお茶'))), [])
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_VERB_KA': '0'}):
+            self.assertEqual(L._odd_joins(list(morphology.tokenize('週末におちかを読んだ'))), [])
+
+    def test_odd_joins_particle_stack(self):
+        # 重ならない助詞の並び（がに・でを）は紫、では・誰もが・これはより は紫なし（作った例）
+        import last_keystroke as L
+        import morphology
+        self.assertTrue(L._odd_joins(list(morphology.tokenize('机の上がに本を置いた'))))
+        self.assertTrue(L._odd_joins(list(morphology.tokenize('公園でを走った'))))
+        for s in ('公園では走らない', '誰もが知っている', 'これはより良い案だ', '駅からの道'):
+            self.assertEqual(L._odd_joins(list(morphology.tokenize(s))), [], s)
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_PARTICLE_STACK': '0'}):
+            self.assertEqual(L._odd_joins(list(morphology.tokenize('公園でを走った'))), [])
+
+    def test_ksw_alt_read_word(self):
+        # 別の読みの紫は、書き換える字に漢字2字以上の辞書の語が掛かる時だけ（解析の並びを作って確かめる）
+        import keyslip_window as K
+        T = type('T', (), {})
+        def tok(sf, a):
+            t = T(); t.surface, t.start, t.end = sf, a, a + len(sf)
+            return t
+        toks = [tok('時間', 0), tok('変', 2), tok('所', 3)]
+        self.assertTrue(K._has_kanji_word(toks, 0, 2))
+        self.assertFalse(K._has_kanji_word(toks, 2, 4))
+        src = open(K.__file__, encoding='utf-8').read()
+        self.assertIn('CN_KSW_ALT_READ_WORD', src)
+        self.assertIn('CN_KSW_ALT_READ_KEEP', src)
+        P = type('P', (), {})
+        def tk(sf, a, pos):
+            t = P(); t.surface, t.start, t.end, t.pos = sf, a, a + len(sf), pos
+            return t
+        self.assertTrue(K._kanji_bits([tk('変', 0, '名詞'), tk('所', 1, '名詞')], 0, 2))
+        self.assertFalse(K._kanji_bits([tk('虚', 0, '名詞'), tk('えと', 1, '名詞')], 0, 3))
+        self.assertTrue(K._cuts_word([tk('単価', 0, '名詞'), tk('後', 2, '名詞')], 1, 3))
+        self.assertFalse(K._cuts_word([tk('行', 0, '名詞'), tk('移動', 1, '名詞')], 1, 2))
+        self.assertFalse(K._cuts_word([tk('行', 0, '名詞'), tk('以降', 1, '名詞')], 0, 3))
+
+    def test_kanji_suffix_chain(self):
+        # 漢字2字以上の名詞＋漢字1字の接尾＋漢字1字の接尾 の組の紫は外す（解析の並びを作って確かめる）
+        import noun_compound_purple as N
+        T = type('T', (), {})
+        def tok(sf, pos, sub, a):
+            t = T(); t.surface, t.pos, t.pos_sub, t.start, t.end, t.has_reading = sf, pos, sub, a, a + len(sf), True
+            return t
+        toks = [tok('複音', '名詞', '一般', 0), tok('節', '名詞', '接尾:一般', 2), tok('語', '名詞', '接尾:一般', 3)]
+        self.assertTrue(N._counter_suffix_chain(toks, '節', '語'))
+        with mock.patch.dict('os.environ', {'CN_KANJI_SUFFIX_CHAIN': '0'}):
+            self.assertFalse(N._counter_suffix_chain(toks, '節', '語'))
+
+    def test_odd_joins_n_verb(self):
+        # 漢字2字以上の名詞＋ん＋漢字の動詞 は紫、話し言葉の 僕んち は紫なし（解析の並びを作って確かめる）
+        import last_keystroke as L
+        T = type('T', (), {})
+        def tok(sf, pos, sub, a):
+            t = T(); t.surface, t.pos, t.pos_sub, t.start, t.end = sf, pos, sub, a, a + len(sf)
+            t.base_form, t.infl_form, t.has_reading = sf, '', True
+            return t
+        toks = [tok('毎日', '名詞', '副詞可能', 0), tok('ん', '助詞', '格助詞:一般', 2), tok('走る', '動詞', '自立', 3)]
+        self.assertIn((0, 5), L._odd_joins(toks))
+        kid = [tok('僕', '名詞', '代名詞:一般', 0), tok('ん', '助詞', '格助詞:一般', 1), tok('ち', '動詞', '自立', 2)]
+        self.assertNotIn((0, 3), L._odd_joins(kid))
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_N_VERB': '0'}):
+            self.assertNotIn((0, 5), L._odd_joins(toks))
+
+    def test_odd_joins_cha_conj(self):
+        # 縮めた接続助詞 ちゃ に直に続く接続詞は紫（解析の並びを作って確かめる）
+        import last_keystroke as L
+        T = type('T', (), {})
+        def tok(sf, pos, sub, a):
+            t = T(); t.surface, t.pos, t.pos_sub, t.start, t.end = sf, pos, sub, a, a + len(sf)
+            t.base_form, t.infl_form, t.has_reading = sf, '', True
+            return t
+        toks = [tok('見', '動詞', '自立', 0), tok('ちゃ', '助詞', '接続助詞', 1), tok('さて', '接続詞', '', 3)]
+        self.assertIn((0, 5), L._odd_joins(toks))
+        ok = [tok('見', '動詞', '自立', 0), tok('ちゃ', '助詞', '接続助詞', 1), tok('だめ', '名詞', '形容動詞語幹', 3)]
+        self.assertNotIn((0, 5), L._odd_joins(ok))
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_CHA_CONJ': '0'}):
+            self.assertNotIn((0, 5), L._odd_joins(toks))
+
+    def test_odd_joins_imperative_wo(self):
+        # 命令形の動詞に直に続く を は紫（解析の並びを作って確かめる）
+        import last_keystroke as L
+        T = type('T', (), {})
+        def tok(sf, pos, sub, a, form=''):
+            t = T(); t.surface, t.pos, t.pos_sub, t.start, t.end = sf, pos, sub, a, a + len(sf)
+            t.base_form, t.infl_form, t.has_reading = sf, form, True
+            return t
+        toks = [tok('はしれ', '動詞', '自立', 0, '命令ｅ'), tok('を', '助詞', '格助詞:一般', 3)]
+        self.assertIn((0, 4), L._odd_joins(toks))
+        ok = [tok('はしり', '動詞', '自立', 0, '連用形'), tok('を', '助詞', '格助詞:一般', 3)]
+        self.assertNotIn((0, 4), L._odd_joins(ok))
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_IMPERATIVE_WO': '0'}):
+            self.assertNotIn((0, 4), L._odd_joins(toks))
+
+    def test_odd_joins_adv_aux(self):
+        # 副詞に直に続く非自立の動詞＋て は紫（解析の並びを作って確かめる）
+        import last_keystroke as L
+        T = type('T', (), {})
+        def tok(sf, pos, sub, a, form=''):
+            t = T(); t.surface, t.pos, t.pos_sub, t.start, t.end = sf, pos, sub, a, a + len(sf)
+            t.base_form, t.infl_form, t.has_reading = sf, form, True
+            return t
+        toks = [tok('ふと', '副詞', '一般', 0), tok('いっ', '動詞', '非自立', 2), tok('て', '助詞', '接続助詞', 4)]
+        self.assertIn((0, 5), L._odd_joins(toks))
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_ADV_AUX': '0'}):
+            self.assertNotIn((0, 5), L._odd_joins(toks))
+
+    def test_odd_joins_case_pair(self):
+        # を・が に直に続く格助詞・かな1字の接続詞は紫、がって（連語）は紫なし（解析の並びを作って確かめる）
+        import last_keystroke as L
+        T = type('T', (), {})
+        def tok(sf, pos, sub, a, form=''):
+            t = T(); t.surface, t.pos, t.pos_sub, t.start, t.end = sf, pos, sub, a, a + len(sf)
+            t.base_form, t.infl_form, t.has_reading = sf, form, True
+            return t
+        toks = [tok('本', '名詞', '一般', 0), tok('を', '助詞', '格助詞:一般', 1), tok('で', '接続詞', '', 2)]
+        self.assertIn((0, 3), L._odd_joins(toks))
+        toks2 = [tok('本', '名詞', '一般', 0), tok('が', '助詞', '格助詞:一般', 1), tok('に', '助詞', '格助詞:一般', 2)]
+        self.assertIn((0, 3), L._odd_joins(toks2))
+        ok = [tok('嫌', '名詞', '一般', 0), tok('が', '助詞', '格助詞:一般', 1), tok('って', '助詞', '格助詞:連語', 2)]
+        self.assertNotIn((0, 4), L._odd_joins(ok))
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_CASE_PAIR': '0'}):
+            self.assertNotIn((0, 3), L._odd_joins(toks))
+
+    def test_odd_joins_final_verb(self):
+        # 動詞の言い切り＋終助詞1字＋動詞＋て は紫（解析の並びを作って確かめる）
+        import last_keystroke as L
+        T = type('T', (), {})
+        def tok(sf, pos, sub, a, form=''):
+            t = T(); t.surface, t.pos, t.pos_sub, t.start, t.end = sf, pos, sub, a, a + len(sf)
+            t.base_form, t.infl_form, t.has_reading = sf, form, True
+            return t
+        toks = [tok('書く', '動詞', '自立', 0, '基本形'), tok('よ', '助詞', '終助詞', 2), tok('みっ', '動詞', '自立', 3),
+                tok('て', '助詞', '接続助詞', 5)]
+        self.assertIn((2, 5), L._odd_joins(toks))
+        ok = toks[:3] + [tok('。', '記号', '句点', 5)]
+        self.assertNotIn((2, 5), L._odd_joins(ok))
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_FINAL_VERB': '0'}):
+            self.assertNotIn((2, 5), L._odd_joins(toks))
+
+    def test_odd_joins_go_yougen(self):
+        # ご・御＋2字以上の形容詞・動詞 と、かな1字の動詞＋接続詞 は紫（解析の並びを作って確かめる）
+        import last_keystroke as L
+        T = type('T', (), {})
+        def tok(sf, pos, sub, a, form=''):
+            t = T(); t.surface, t.pos, t.pos_sub, t.start, t.end = sf, pos, sub, a, a + len(sf)
+            t.base_form, t.infl_form, t.has_reading = sf, form, True
+            return t
+        toks = [tok('ご', '接頭詞', '名詞接続', 0), tok('あつい', '形容詞', '自立', 1)]
+        self.assertIn((0, 4), L._odd_joins(toks))
+        ok = [tok('ご', '接頭詞', '名詞接続', 0), tok('き', '動詞', '自立', 1)]
+        self.assertNotIn((0, 2), L._odd_joins(ok))
+        one = [tok('ち', '動詞', '自立', 0), tok('なお', '接続詞', '', 1)]
+        self.assertIn((0, 3), L._odd_joins(one))
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_GO_YOUGEN': '0', 'CN_ODD_JOINS_ONE_VERB_CONJ': '0'}):
+            self.assertNotIn((0, 4), L._odd_joins(toks))
+            self.assertNotIn((0, 3), L._odd_joins(one))
+
+    def test_odd_joins_noun_ta(self):
+        # 漢字・片仮名の名詞＋た は紫、ひらがなの名詞＋た は紫なし（解析の並びを作って確かめる）
+        import last_keystroke as L
+        T = type('T', (), {})
+        def tok(sf, pos, sub, a, form=''):
+            t = T(); t.surface, t.pos, t.pos_sub, t.start, t.end = sf, pos, sub, a, a + len(sf)
+            t.base_form, t.infl_form, t.has_reading = sf, form, True
+            return t
+        toks = [tok('ボタ', '名詞', '一般', 0), tok('た', '助動詞', '', 2)]
+        self.assertIn((0, 3), L._odd_joins(toks))
+        ok = [tok('かす', '名詞', '一般', 0), tok('た', '助動詞', '', 2)]
+        self.assertNotIn((0, 3), L._odd_joins(ok))
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_NOUN_TA': '0'}):
+            self.assertNotIn((0, 3), L._odd_joins(toks))
+
+    def test_odd_joins_te_ga(self):
+        # 接続助詞 て に直に続く が は紫（解析の並びを作って確かめる）
+        import last_keystroke as L
+        T = type('T', (), {})
+        def tok(sf, pos, sub, a, form=''):
+            t = T(); t.surface, t.pos, t.pos_sub, t.start, t.end = sf, pos, sub, a, a + len(sf)
+            t.base_form, t.infl_form, t.has_reading = sf, form, True
+            return t
+        toks = [tok('見', '動詞', '自立', 0, '連用形'), tok('て', '助詞', '接続助詞', 1), tok('が', '助詞', '格助詞:一般', 2)]
+        self.assertIn((0, 3), L._odd_joins(toks))
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_TE_GA': '0'}):
+            self.assertNotIn((0, 3), L._odd_joins(toks))
+
+    def test_odd_joins_noun_dara(self):
+        # 名詞＋だら は紫、動詞の撥音便＋だら は紫なし（解析の並びを作って確かめる）
+        import last_keystroke as L
+        T = type('T', (), {})
+        def tok(sf, pos, sub, a, form=''):
+            t = T(); t.surface, t.pos, t.pos_sub, t.start, t.end = sf, pos, sub, a, a + len(sf)
+            t.base_form, t.infl_form, t.has_reading = sf, form, True
+            return t
+        toks = [tok('そう', '名詞', '接尾:助動詞語幹', 0), tok('だら', '助動詞', '', 2)]
+        self.assertIn((0, 4), L._odd_joins(toks))
+        ok = [tok('飲ん', '動詞', '自立', 0, '連用タ接続'), tok('だら', '助動詞', '', 2)]
+        self.assertNotIn((0, 4), L._odd_joins(ok))
+        with mock.patch.dict('os.environ', {'CN_ODD_JOINS_NOUN_DARA': '0'}):
+            self.assertNotIn((0, 4), L._odd_joins(toks))
+
+    def test_dict_word_keep_odd_back(self):
+        # 紫の所の打ち違いの直しを戻した所には紫を残す（作った例）
+        import dict_word_keep as K
+        # 既定はオフ（正しい文の束で紫が増えた）。CN_DICT_WORD_KEEP_ODD_BACK=1 の時だけ
+        r = {'corrected': '見ちゃとの', 'details': [['さて', 'と', '紫の所の打ち違い']], 'odd_spans': [], 'odd_reasons': []}
+        # ちゃ｜さて は _odd_joins の印が付く並びで、kana_08 の CN_DICT_WORD_KEEP_ODD_JOINS では戻さない（直しを残す）。
+        # ここは戻した後の紫（ODD_BACK）だけを見るので外す（2026-12-10 かな担当）
+        with mock.patch.dict('os.environ', {'CN_DICT_WORD_KEEP_ODD_BACK': '1', 'CN_DICT_WORD_KEEP_ODD_JOINS': '0'}):
+            got = K.keep('見ちゃさての', dict(r))
+        self.assertEqual(got['corrected'], '見ちゃさての')
+        self.assertIn((3, 5), [tuple(x[:2]) for x in got['odd_spans']])
+        with mock.patch.dict('os.environ', {'CN_DICT_WORD_KEEP_ODD_JOINS': '0'}):
+            self.assertEqual(K.keep('見ちゃさての', dict(r))['odd_spans'], [])
+
+    def test_clause_keeps_no_verb_te(self):
+        # 名詞＋の＋動詞＋て を動詞だけ替えて残す読み直しは採らない（作った例）
+        import last_keystroke as L
+        self.assertTrue(L._keeps_no_verb_te('机の見して', '机の越して', 2))
+        self.assertFalse(L._keeps_no_verb_te('机の家に行って', '机の家に行って', 2))
+        with mock.patch.dict('os.environ', {'CN_CLAUSE_NO_VERB_TE': '0'}):
+            self.assertFalse(L._keeps_no_verb_te('机の見して', '机の越して', 2))
 
 class Gohantei811(unittest.TestCase):
     def test_face_reads_by_chars(self):
@@ -3991,6 +4811,2200 @@ class SuffixChain802(unittest.TestCase):
         self.assertEqual(got, [])
         with _Env(CN_REWRITE_DOUBT_SUFFIX_HEAD='0'):
             self.assertNotEqual(D.doubts('自動家事に', {}, {'corrected': '自動化時に'}), [])
+
+
+
+class MarkSwapFace(unittest.TestCase):
+    """IME が変換した行に浮いた ゛ を、打つ順の1か所の入れ替えで直す（mark_swap_face・2026-12-10 かな担当）"""
+
+    def test_mark_moves_to_next(self):
+        import mark_swap_face as M
+        # 「から ゛ て」: ら には付かない → 次の て に付ける
+        self.assertEqual(M.plan('会議は三時から゛手す')[2:], ('で', 'fwd'))
+        self.assertEqual(M.plan('゛たいがくに行く')[2:], ('だ', 'fwd'))
+
+    def test_no_stray_no_plan(self):
+        import mark_swap_face as M
+        self.assertIsNone(M.plan('冬服をだしてきた'))
+        self.assertIsNone(M.stray_at('まで行った'.replace('で', 'て゛')))
+
+    def test_stage_listed(self):
+        import inspect
+        import correction_entry as ce
+        self.assertIn('mark_swap_face', [n for n, _ in ce.STAGES])
+        self.assertIn('import mark_swap_face', inspect.getsource(ce._stage_modules_for_bundle))
+
+
+class SwapOneKey1210(unittest.TestCase):
+    """入れ替わりを1打と数える・かなの用言の守りで用言の外の字の紫を残す（odd_respell・2026-12-10 かな担当）"""
+
+    def test_swap_counts_one(self):
+        import odd_respell as O
+        self.assertEqual(O._key_distance(O._keys('れんくら'), O._keys('れんらく')), 2)
+        self.assertEqual(O._key_distance_swap(O._keys('れんくら'), O._keys('れんらく')), 1)
+        self.assertEqual(O._far_distance(O._keys('れんくら'), O._keys('れんらく')), 1)
+        with _Env(CN_FAR_SWAP_ONE='0'):
+            self.assertEqual(O._far_distance(O._keys('れんくら'), O._keys('れんらく')), 2)
+
+    def test_verb_guard_keeps_outside_purple(self):
+        import odd_respell as O
+        line = '友達から本門どいた'
+        result = {'corrected': line, 'odd_spans': [[5, 8]], 'odd_reasons': [(5, 8, 'x')]}
+        out = {'corrected': '友達から本が届いた', 'odd_spans': []}
+        with mock.patch.object(O, '_common_kana_verbs', lambda t: [(6, 9)]), \
+                mock.patch.object(O, '_shift_explained', lambda *a: False):
+            kept = O._kana_verb_guard(result, out, line)
+            self.assertEqual([list(x[:2]) for x in kept['odd_spans']], [[5, 6]])
+            with _Env(CN_KANA_VERB_GUARD_TRIM='0'):
+                self.assertEqual(O._kana_verb_guard(result, out, line)['odd_spans'], [])
+
+
+class SeikakuRareEveryday1210(unittest.TestCase):
+    """正しい文の紫の担当 2026-12-10: 稀の表に在るふだんの語（作った文）に IME の稀の語の紫を付けない・和語の名詞はかなのまま"""
+    def test_rare_everyday_table(self):
+        import rare_everyday as R
+        self.assertTrue(R.is_everyday('補語'))
+        self.assertTrue(R.is_everyday('一語'))
+        self.assertFalse(R.is_everyday('流布'))
+        with _Env(CN_RARE_AI_EVERYDAY='0'):
+            self.assertFalse(R.is_everyday('補語'))
+
+    def test_arrow_right_kept(self):
+        import literal_examples as L
+        line = '（たごんのつながり ⇒ たんごのつながり）'
+        r = L._arrow_pair_ranges(line)
+        b = line.index('たんご')
+        self.assertTrue(any(x <= b < y for x, y in r))
+        self.assertFalse(any(x <= 1 < y for x, y in r))      # 左（打ち違いの側）は守らない
+        with _Env(CN_LITERAL_ARROW_RIGHT='0'):
+            self.assertFalse(any(x <= b < y for x, y in L._arrow_pair_ranges(line)))
+
+    def test_suffix_chain_kana(self):
+        import noun_compound_purple as N
+        from morphology import tokenize
+        toks = list(tokenize('説明書どおりに組み立てた'))
+        self.assertTrue(N._counter_suffix_chain(toks, '書', 'どおり'))
+        with _Env(CN_KANA_SUFFIX_CHAIN='0'):
+            self.assertFalse(N._counter_suffix_chain(toks, '書', 'どおり'))
+
+    def test_noun_count_copula(self):
+        import odd_reason_fill as O
+        from morphology import tokenize
+        toks = list(tokenize('星五つでした。'))
+        self.assertTrue(O._noun_count(toks, 0, 3))
+        with _Env(CN_ODD_REASON_NOUN_COUNT_COPULA='0'):
+            self.assertFalse(O._noun_count(toks, 0, 3))
+
+    def test_lattice_wago_alone(self):
+        import kana_lattice_place as L
+        self.assertTrue(L._wago_noun('縁', 'ゆかり'))
+        self.assertFalse(L._wago_noun('電話', 'でんわ'))
+
+    def test_noun_compound_generic_same(self):
+        import noun_compound_purple as N
+        line = '英語バイグラム辞書'
+        r = {'corrected': line, 'odd_spans': [(2, 9)],
+             'odd_reasons': [(2, 7, '「バイ」と「グラム」は続けて置けない'), (4, 9, '「グラム」と「辞書」は続けて置けない'),
+                             (2, 9, '前後の語とのつながりが辞書で確かめられません')]}
+        self.assertEqual(N.filter_result(line, dict(r))['odd_spans'], [])
+        with _Env(CN_NOUN_COMPOUND_GENERIC_SAME='0'):
+            self.assertEqual(N.filter_result(line, dict(r))['odd_spans'], [(2, 9)])
+
+    def test_hyogai_kana_keep(self):
+        import hyogai_kana_keep as H
+        import correction_entry as ce, inspect
+        line = '弟とけんかした'
+        r = {'corrected': '弟と喧嘩した', 'changed': True, 'spans': [[2, 4]], 'original_spans': [[2, 5]],
+             'details': [['けんか', '喧嘩', 'x']], 'odd_spans': [], 'odd_reasons': []}
+        self.assertEqual(H.keep(line, dict(r))['corrected'], line)
+        # 読みの替わる直し（打ち違いの直し）は戻さない
+        r2 = dict(r, corrected='弟と喧嘩した')
+        self.assertEqual(H.keep('弟とけんはした', r2)['corrected'], '弟と喧嘩した')
+        # 常用漢字だけの表記はそのまま
+        self.assertEqual(H.keep('えんぴつで書く', {'corrected': '鉛筆で書く'})['corrected'], '鉛筆で書く')
+        with _Env(CN_HYOGAI_KANA_KEEP='0'):
+            self.assertEqual(H.keep(line, dict(r))['corrected'], '弟と喧嘩した')
+        self.assertIn('hyogai_kana_keep', [n for n, _ in ce.STAGES])
+        self.assertIn('import hyogai_kana_keep', inspect.getsource(ce._stage_modules_for_bundle))
+
+    def test_pos_ge_sou(self):
+        import pos_grammar as P
+        self.assertTrue(P.explain_kana_run('ありげな'))
+        self.assertTrue(P.explain_kana_run('しげな', after_kanji=True, kanji_stem='寂'))
+        with _Env(CN_POS_GE_SOU='0'):
+            self.assertFalse(P.explain_kana_run('ありげな'))
+
+    def test_final_ru_keep(self):
+        import final_ru_keep as F
+        line = 'ねむいからもうねる'
+        r = {'corrected': 'ねむいからもうね。', 'details': [['る', '。', '記号']], 'odd_spans': [(0, 6)], 'odd_reasons': []}
+        self.assertEqual(F.keep(line, dict(r))['corrected'], line)
+        self.assertEqual(F.keep('先動詞る', {'corrected': '先動詞。'})['corrected'], '先動詞。')
+        with _Env(CN_FINAL_RU_KEEP='0'):
+            self.assertEqual(F.keep(line, dict(r))['corrected'], 'ねむいからもうね。')
+
+    def test_fso_kana_line_same_reading(self):
+        import fixed_still_odd as F
+        self.assertTrue(F._kana_line_explained_same_reading('ちょっとまってね', 'ちょっと待ってね'))
+        self.assertFalse(F._kana_line_explained_same_reading('ちょっと待ってね', 'ちょっと待ってね'))
+        with _Env(CN_FSO_KANA_LINE_SAME_READING='0'):
+            self.assertFalse(F._kana_line_explained_same_reading('ちょっとまってね', 'ちょっと待ってね'))
+
+    def test_lattice_colloq_skip(self):
+        import kana_lattice_place as K
+        import pos_grammar as P
+        self.assertTrue(K._colloq_not_noun('いっか'))
+        self.assertFalse(K._colloq_not_noun('かぞく'))
+        self.assertTrue(P.explain_kana_run('まあいっか'))
+
+    def test_lattice_prefix_adverb(self):
+        import kana_lattice_place as K
+        self.assertTrue(K._adverb_word('もう'))
+        self.assertFalse(K._joins_next('もう', 'むり'))
+        self.assertTrue(K._joins_next('こう', 'えんかいじょう'))
+        with _Env(CN_LATTICE_PREFIX_ADVERB='0'):
+            self.assertFalse(K._adverb_word('もう'))
+
+    def test_kana_run_explained_purple(self):
+        import kana_run_explained_purple as K
+        import correction_entry as ce, inspect
+        line = 'ぜんぜんもんだいない'
+        r = {'corrected': line, 'odd_spans': [(4, 7)],
+             'odd_reasons': [(4, 7, '過去形で終わった動作の後に、名詞や接続なしで別の終止述語が続きます')]}
+        self.assertEqual(K.filter_result(line, dict(r))['odd_spans'], [])
+        with _Env(CN_KANA_RUN_EXPLAINED_PURPLE='0'):
+            self.assertEqual(K.filter_result(line, dict(r))['odd_spans'], [(4, 7)])
+        self.assertIn('kana_run_explained_purple', [n for n, _ in ce.STAGES])
+        self.assertIn('import kana_run_explained_purple', inspect.getsource(ce._stage_modules_for_bundle))
+
+    def test_fso_kana_line_wago_verb(self):
+        # かなだけの行の書き換えが全部 和語の動詞を漢字に（解析が 空い を あい と読んでも）なら直した後の紫なし
+        import fixed_still_odd as F
+        line, text = 'のどがすいたなあ', 'のどが空いたなあ'
+        F._ORIG_DET[0] = [['すい', '空い', '和語の動詞を漢字に']]
+        try:
+            self.assertTrue(F._wago_verb_only(line, text))
+            with _Env(CN_FSO_KANA_LINE_WAGO_VERB='0'):
+                self.assertFalse(F._wago_verb_only(line, text))
+            F._ORIG_DET[0] = [['すい', '空い', '語の組']]
+            self.assertFalse(F._wago_verb_only(line, text))
+        finally:
+            F._ORIG_DET[0] = None
+
+    def test_pg_te_prefix_context(self):
+        # 名詞＋を＋動詞の て形 の後ろに文末の ね や説明の付く かな が続く行は説明が付く
+        import pos_grammar as P
+        self.assertEqual(P.odd_kana_spans('めをとじてね'), [])
+        with _Env(CN_PG_TE_PREFIX_CONTEXT='0', CN_PG_ONE_NOUN_CASE_PAIR='0', CN_PG_PARTICLE_SPLIT_CONTEXT='0'):
+            self.assertNotEqual(P.odd_kana_spans('めをとじてね'), [])
+
+    def test_pg_te_prefix_needs_te_form(self):
+        # 頭の終わりの で が格助詞（名詞＋で）なら て形の頭と見ない
+        import pos_grammar as P
+        self.assertNotEqual(P.odd_kana_spans('べっどでもてた'), [])
+
+    def test_pg_particle_split_context(self):
+        # 名詞＋格助詞 と 名詞＋を＋動詞の て形 がそれぞれ丸ごと確かめられる かなの並びは説明が付く
+        import pos_grammar as P
+        self.assertEqual(P.odd_kana_spans('そとにきをつけて'), [])
+        with _Env(CN_PG_PARTICLE_SPLIT_CONTEXT='0', CN_PG_ONE_NOUN_CASE_PAIR='0'):
+            self.assertNotEqual(P.odd_kana_spans('そとにきをつけて'), [])
+        self.assertNotEqual(P.odd_kana_spans('そとにぎをつけて'), [])
+
+    def test_te_ma_kana_noun_split(self):
+        # かなの続きの切り方が崩れた所（でん｜きけ｜し｜て）には ま を足さない
+        import te_dropped as T
+        self.assertFalse(any(r == 'ま' for *_x, r in T.propose('でんきけしてね')))
+        with _Env(CN_TE_MA_KANA_NOUN_SPLIT='0'):
+            self.assertTrue(any(r == 'ま' for *_x, r in T.propose('でんきけしてね')))
+        self.assertTrue(any(r == 'ま' for *_x, r in T.propose('予定が変わりした')))
+
+    def test_wago_verb_bare_noun(self):
+        # 助詞を挟まない名詞の後ろの動詞は、目的語が無いとは決めない（くだもの｜かって → 勝って にしない）
+        import wago_verb as W
+        l = 'くだものかってきた'
+        self.assertNotIn('勝っ', W.repair_line(l, {'corrected': l}).get('corrected'))
+        with _Env(CN_WAGO_VERB_BARE_NOUN='0'):
+            self.assertIn('勝っ', W.repair_line(l, {'corrected': l}).get('corrected'))
+
+    def test_wago_verb_onbin(self):
+        # 音便の形と後ろの て/で の行が合わない表記（泣い＋で）は置かない
+        import wago_verb as W
+        self.assertTrue(W._onbin_mismatch('泣い', 'で'))
+        self.assertFalse(W._onbin_mismatch('泣い', 'て'))
+        self.assertFalse(W._onbin_mismatch('泳い', 'で'))
+        self.assertFalse(W._onbin_mismatch('読ん', 'で'))
+        self.assertTrue(W._onbin_mismatch('読ん', 'て'))
+        with _Env(CN_WAGO_VERB_ONBIN='0'):
+            self.assertFalse(W._onbin_mismatch('泣い', 'で'))
+
+    def test_wago_verb_pick_kana_base(self):
+        # 表記の候補の先頭の基本形が かなで書く動詞（有る）なら置かない
+        import wago_verb as W
+        l = 'きかいがあればいく'
+        got = W.repair_line(l, {'corrected': l}).get('corrected')
+        self.assertNotIn('有', got)
+        with _Env(CN_WAGO_VERB_PICK_KANA_BASE='0'):
+            self.assertIn('有', W.repair_line(l, {'corrected': l}).get('corrected'))
+        # 補助の使い方だけ かなの動詞（置く）は本動詞なら漢字のまま
+        l2 = 'かさをそこにおいた'
+        self.assertIn('置い', W.repair_line(l2, {'corrected': l2}).get('corrected'))
+
+    def test_pg_one_noun_case_pair(self):
+        # 1字の名詞＋が＋述語 で、名詞の表記と述語の組が例に在り、残りが説明の付く並びなら説明が付く
+        import pos_grammar as P
+        self.assertEqual(P.odd_kana_spans('ちがでてる'), [])
+        with _Env(CN_PG_ONE_NOUN_CASE_PAIR='0'):
+            self.assertNotEqual(P.odd_kana_spans('ちがでてる'), [])
+        self.assertNotEqual(P.odd_kana_spans('ちがでてれ'), [])
+
+    def test_te_joined_noun(self):
+        # 連用形と補助の動詞をつなぐと名詞の読み（み｜み → みみ）なら て の脱字と見ない
+        import te_dropped as T
+        self.assertEqual(T.propose('みみがかゆい'), [])
+        with _Env(CN_TE_JOINED_NOUN='0'):
+            self.assertNotEqual(T.propose('みみがかゆい'), [])
+
+    def test_own_rare_common_noun(self):
+        # 同じ読みに一般によく使う名詞の表記が在れば、本人の語の珍しい表記は置かない
+        import kana_lattice_place as K
+        self.assertEqual(K._own_kept('こし', {'枯死'}), set())
+        self.assertEqual(K._own_kept('りょうり', {'料理'}), {'料理'})
+        with _Env(CN_OWN_RARE_COMMON_NOUN='0'):
+            self.assertEqual(K._own_kept('こし', {'枯死'}), {'枯死'})
+
+    def test_arrow_left_keep(self):
+        # 矢印の左の直しが右に近づかないなら戻して左を紫。右と同じ読みになる直しは通す
+        import arrow_left_keep as A
+        import correction_entry as ce, inspect
+        line = 'かきくけこる ⇒ かきくけこ。'
+        r = {'corrected': 'かきくけこね ⇒ かきくけこ。', 'details': [['る', 'ね', 'かな入力']]}
+        got = A.filter_result(line, dict(r))
+        self.assertEqual(got['corrected'], line)
+        self.assertEqual(got['odd_spans'], [(0, 6)])
+        with _Env(CN_ARROW_LEFT_KEEP='0'):
+            self.assertEqual(A.filter_result(line, dict(r))['corrected'], r['corrected'])
+        line2 = 'たごんのはなし ⇒ たんごのはなし'
+        r2 = {'corrected': 'たんごのはなし ⇒ たんごのはなし'}
+        self.assertEqual(A.filter_result(line2, dict(r2))['corrected'], r2['corrected'])
+        self.assertIn('arrow_left_keep', [n for n, _ in ce.STAGES])
+        self.assertIn('import arrow_left_keep', inspect.getsource(ce._stage_modules_for_bundle))
+
+    def test_far_arrow_declared(self):
+        # 行の「打ち違い ⇒ 正しい形」が示す直し方（読み あいう → かきく）なら、読みの遠い直しでも戻さない
+        import correction_entry as ce
+        line = 'あい鵜\t\tあいう ⇒ かきく'
+        self.assertTrue(ce._arrow_declared(line, {'あいう'}, 'かきく'))
+        self.assertFalse(ce._arrow_declared(line, {'あいう'}, 'さしす'))
+        self.assertFalse(ce._arrow_declared('あい鵜', {'あいう'}, 'かきく'))
+
+    def test_kana_loan_keep(self):
+        # かなだけの行の平仮名の外来語の中の1打の直しは戻す
+        import kana_loan_keep as K
+        import correction_entry as ce, inspect
+        line = 'どあをしめる'
+        r = {'corrected': 'どうをしめる', 'details': [['あ', 'う', 'かな入力']], 'odd_spans': [(0, 2)]}
+        got = K.filter_result(line, dict(r))
+        self.assertEqual(got['corrected'], line)
+        self.assertEqual(got['odd_spans'], [])
+        with _Env(CN_KANA_LOAN_KEEP='0'):
+            self.assertEqual(K.filter_result(line, dict(r))['corrected'], 'どうをしめる')
+        self.assertIn('kana_loan_keep', [n for n, _ in ce.STAGES])
+        self.assertIn('import kana_loan_keep', inspect.getsource(ce._stage_modules_for_bundle))
+
+    def test_lattice_pred_reading(self):
+        # 名詞の後ろの し｜ない（名詞＋する）に同じ読みの名詞（市内）を置かない
+        import kana_lattice_place as K
+        self.assertNotIn((2, 5, '市内'), K.propose('むりしないでね', None, None)[0])
+        with _Env(CN_LATTICE_PRED_READING='0'):
+            self.assertIn((2, 5, '市内'), K.propose('むりしないでね', None, None)[0])
+
+    def test_lattice_after_kata_particle(self):
+        # 片仮名の名詞のすぐ後ろの助詞の字（は）を語の頭にしない
+        import kana_lattice_place as K
+        self.assertEqual(K.propose('テレビはいちじかんまで', None, None)[0], [])
+        with _Env(CN_LATTICE_AFTER_KATA_PARTICLE='0'):
+            self.assertIn((3, 6, '配置'), K.propose('テレビはいちじかんまで', None, None)[0])
+
+    def test_lattice_run_case_pair(self):
+        # 表記の候補が2つ以上なら、後ろの 格助詞＋述語 と組む例が1つの表記だけの時その表記
+        import kana_lattice_place as K
+        self.assertEqual(K.propose('ていじであがります', None, None)[0], [(0, 3, '定時')])
+        with _Env(CN_LATTICE_RUN_CASE_PAIR='0'):
+            self.assertEqual(K.propose('ていじであがります', None, None)[0], [(0, 3, '提示')])
+
+    def test_colloq_rahen(self):
+        # どこらへん（どのあたり）は説明が付く
+        import pos_grammar as P
+        self.assertEqual(P.odd_kana_spans('そこらへんにある'), [])
+        with _Env(CN_POS_COLLOQ_RETRY='0'):
+            self.assertNotEqual(P.odd_kana_spans('そこらへんにある'), [])
+
+    def test_dict_word_keep_thin_merge(self):
+        # 足すだけ・消すだけの所が1字を挟む割り方は、直しの元と先で割り直す（戻しで字が消えない）
+        import difflib
+        import dict_word_keep as D
+        line, text = 'ふるいいえはせまい', 'ふるい歯科は狭い'
+        ops = difflib.SequenceMatcher(None, line, text, autojunk=False).get_opcodes()
+        det = [('せまい', '狭い', 'かな入力'), ('いえ', '歯科', '紫の所の打ち違い')]
+        got = D._thin_merge(ops, line, text, det)
+        self.assertEqual([o for o in got if o[0] != 'equal'],
+                         [('replace', 3, 5, 3, 5), ('replace', 6, 9, 6, 8)])
+        with _Env(CN_DICT_WORD_KEEP_THIN_MERGE='0'):
+            self.assertEqual(D._thin_merge(ops, line, text, det), ops)
+
+    def test_kana_piece_placed_particle(self):
+        # 置いた名詞の後ろの1字が格助詞・係助詞と読め、後ろがかなでないなら、名詞＋1字の語にしない
+        import kana_piece_word as W
+        fake_faces = lambda piece: ['葉'] if piece == 'は' else []
+        fake_word = lambda w: w == '今朝葉'
+        with mock.patch.object(W, '_faces', fake_faces), mock.patch.object(W, '_is_word', fake_word):
+            self.assertEqual(W._suffix_marks('今朝は会議', [], [(0, 2)]), [])
+            with _Env(CN_KANA_PIECE_PLACED_PARTICLE='0'):
+                self.assertEqual(W._suffix_marks('今朝は会議', [], [(0, 2)]), [(2, 3, '葉')])
+
+    def test_one_wago_noun(self):
+        # の＋1字＋助詞 の1字が身近な1字の和語の名詞の読みなら、名詞と見て説明が付く
+        import pos_grammar as P
+        self.assertTrue(P.explain_kana_run('つりのひはあさがはやい'))
+        with _Env(CN_POS_ONE_WAGO_NOUN='0'):
+            self.assertFalse(P.explain_kana_run('つりのひはあさがはやい'))
+
+    def test_o_prefix_noun(self):
+        # 表に お で始まる表記の名詞として在る お＋語 は、名詞と見て説明が付く
+        import pos_grammar as P
+        self.assertEqual(P.odd_kana_spans('あしたはおまつりにいく'), [])
+        with _Env(CN_POS_O_PREFIX_NOUN='0'):
+            self.assertNotEqual(P.odd_kana_spans('あしたはおまつりにいく'), [])
+
+    def test_clause_split(self):
+        # 用言の言い切り＋から の後ろで分けて、前後とも説明が付けば説明が付く
+        import pos_grammar as P
+        self.assertEqual(P.odd_kana_spans('さむいからきをつけてね'), [])
+        with _Env(CN_POS_CLAUSE_SPLIT='0'):
+            self.assertNotEqual(P.odd_kana_spans('さむいからきをつけてね'), [])
+
+    def test_rare_clause_join(self):
+        # 言い切り＋から＋次の字 を1語に読んだ 活用の合わない続き は、後ろに紫が無ければ印にしない
+        import morphology
+        import last_keystroke as L
+        line = 'さむいからきをつけてね'
+        toks = list(morphology.tokenize(line))
+        i = next(k for k, t in enumerate(toks) if t.surface.startswith('から'))
+        self.assertTrue(L._clause_join_merged(line, toks, i))
+        with _Env(CN_RARE_CLAUSE_JOIN='0'):
+            self.assertFalse(L._clause_join_merged(line, toks, i))
+
+    def test_lattice_ambig_case_pair(self):
+        # 表記の決まらない漢語の名詞も、後ろの 格助詞＋述語 と組む例が1つの表記だけなら決める
+        import kana_lattice_place as K
+        real = K._everyday_faces
+        fake = lambda rd, *a: (['階段', '会談', '怪談'], set()) if rd == 'かいだん' else real(rd, *a)
+        with mock.patch.object(K, '_everyday_faces', fake):
+            self.assertEqual(K.propose('かいだんをのぼる', None, None)[0], [(0, 4, '階段')])
+            with _Env(CN_LATTICE_AMBIG_CASE_PAIR='0'):
+                self.assertEqual(K.propose('かいだんをのぼる', None, None), ([], [(0, 4)]))
+
+class RomajiSlip20261210(unittest.TestCase):
+    """ローマ字の誤字担当（2026-12-10）の作った例。"""
+
+    def test_romaji_vowel_drop(self):
+        # 母音の1打の抜け（ます を mas）: 英字の残る読みに母音を1打足した戻しも並ぶ
+        import odd_respell as O
+        self.assertIn('かわります', O._romaji_vowel_repairs('かわりまs'))
+        self.assertEqual(O._romaji_vowel_repairs('かわります'), [])
+        with _Env(CN_ROMAJI_VOWEL_DROP='0'):
+            self.assertEqual(O._romaji_vowel_repairs('かわりまs'), [])
+
+    def test_romaji_notation_letter(self):
+        # 半角の記号・数字に直に付いた英字（.py・a/b・-a）は打ち残しと見ない
+        import odd_respell as O
+        import correction_entry as ce
+        line = 'ファイルtest.pyは更新した'
+        a = line.index('py')
+        self.assertFalse(O._leftover_letters(line, a, a + 2))
+        self.assertTrue(ce._notation_latin('.', 'は'))
+        self.assertFalse(ce._notation_latin('の', '面'))
+        self.assertFalse(ce._notation_latin('=', '知'))
+        with _Env(CN_ROMAJI_NOTATION_LETTER='0'):
+            self.assertTrue(O._leftover_letters(line, a, a + 2))
+            self.assertFalse(ce._notation_latin('.', 'は'))
+
+    def test_romaji_lattice_misread(self):
+        # ローマ字の道では、格子が読みと違う表記を置いた形（じかく に 時間）を採らない。かなの道は今まで通り
+        import odd_respell as O
+        tok = O.ROMAJI_PLACING.set(True)
+        try:
+            self.assertTrue(O._lattice_misread('時間変化', 'ひかくへんか', 0, 6, 'じかくへんか'))
+            self.assertFalse(O._lattice_misread('自覚変化', 'ひかくへんか', 0, 6, 'じかくへんか'))
+            with _Env(CN_ROMAJI_LATTICE_READ='0'):
+                self.assertFalse(O._lattice_misread('時間変化', 'ひかくへんか', 0, 6, 'じかくへんか'))
+        finally:
+            O.ROMAJI_PLACING.reset(tok)
+        self.assertFalse(O._lattice_misread('時間変化', 'ひかくへんか', 0, 6, 'じかくへんか'))
+
+    def test_frame_guard_same_frame(self):
+        # 元の行にもう在った 名詞＋に＋動詞 の組で、動詞の活用だけ直した形は、組が例文に無くても戻さない（作った例）
+        import correction_entry as ce
+        line = '来月から新しい担当者に変わろマス'
+        res = {'corrected': '来月から新しい担当者に変わります', 'changed': True, 'odd_spans': []}
+        self.assertEqual(ce._frame_guard(line, dict(res)).get('corrected'), '来月から新しい担当者に変わります')
+        with _Env(CN_FRAME_GUARD_SAME_FRAME='0'):
+            self.assertEqual(ce._frame_guard(line, dict(res)).get('corrected'), line)
+
+    def test_verb_stem_whole_word(self):
+        # 動詞の漢字の替えが、前の崩れた所とまとめて1つの動詞に読み直した形なら止めない（作った例）。
+        # 動詞の漢字だけを別の読みの漢字に替えた形（犬を飼って → 犬を打って）は今までどおり止める
+        import correction_entry as ce
+        line = '大変おｋそれ要ります'
+        out = {'corrected': '大変恐れ入ります'}
+        self.assertFalse(ce._verb_stem_reread(line, {'corrected': line}, out))
+        with _Env(CN_RESPELL_VERB_STEM_WHOLE='0'):
+            self.assertTrue(ce._verb_stem_reread(line, {'corrected': line}, out))
+        line2 = '犬を飼ってみたい'
+        self.assertTrue(ce._verb_stem_reread(line2, {'corrected': line2}, {'corrected': '犬を打ってみたい'}))
+
+    def test_homophone_frame_compound(self):
+        # を の前の複合語（洗濯物）が例文の組に在り、同じ読みの別の表記の複合語（選択物）が無ければ、表記は決まる（作った例）
+        import odd_respell as O
+        text = '洗濯物を干してから寝た'
+        self.assertTrue(O._frame_unique(text, 0, 2))
+        with _Env(CN_RESPELL_HOMO_FRAME_COMPOUND='0'):
+            self.assertFalse(O._frame_unique(text, 0, 2))
+
+    def test_romaji_kana_verb_key(self):
+        # ローマ字の道では、かなの用言に見えた所（すい）を打鍵1つの戻し（sui の u → h: し）で替えた直しは守りで戻さない（作った例）
+        import odd_respell as O
+        line = '書類を提出すいました'
+        result = {'corrected': line, 'odd_spans': [[5, 7]]}
+        out = {'corrected': '書類を提出しました', 'odd_spans': []}
+        tok = O.GUARD_ROMAJI.set(True)
+        try:
+            self.assertEqual(O._kana_verb_guard(result, out, line)['corrected'], '書類を提出しました')
+            with _Env(CN_ROMAJI_KANA_VERB_KEY='0'):
+                self.assertEqual(O._kana_verb_guard(result, out, line)['corrected'], line)
+        finally:
+            O.GUARD_ROMAJI.reset(tok)
+        # かなの道は今までどおり
+        self.assertEqual(O._kana_verb_guard(result, out, line)['corrected'], line)
+
+    def test_frame_guard_everyday_suffix(self):
+        # 接尾の名詞（者）は前の漢字の名詞とつないだ語（担当者）で身近さを見る。名詞の頭だけ直した形は戻さない（作った例）
+        import correction_entry as ce
+        line = '今日から担当さｙに変わります'
+        res = {'corrected': '今日から担当者に変わります', 'changed': True, 'odd_spans': []}
+        with _Env(CN_FRAME_GUARD_SAME_FRAME='0'):
+            got = ce._frame_guard(line, dict(res)).get('corrected')
+            with _Env(CN_FRAME_GUARD_EVERYDAY_SUFFIX='0'):
+                old = ce._frame_guard(line, dict(res)).get('corrected')
+        self.assertEqual(got, '今日から担当者に変わります')
+        self.assertEqual(old, line)
+
+    def test_noun_tail_latin(self):
+        # 直した名詞の所の元の字に打ち残しの英字があれば、崩れた語の戻し（作った例）
+        import correction_entry as ce, morphology
+        line, done = '新しい担当ｙ差に変わります', '新しい担当者に変わります'
+        n = [t for t in morphology.tokenize(done) if t.surface == '者'][0]
+        self.assertTrue(ce._noun_tail_kept(line, done, n, latin=True))
+        self.assertFalse(ce._noun_tail_kept(line, done, n))
+        with _Env(CN_NOUN_TAIL_LATIN='0'):
+            self.assertFalse(ce._noun_tail_kept(line, done, n, latin=True))
+
+    def test_romaji_ngram_over_best(self):
+        # ローマ字の読み直しでは、費用の一番（紫なし）を読みの3連だけで覆して重い形を採らない（並ぶなら紫）。作った例
+        import odd_respell as O
+        seen = O._Seen({'庭に花を植えた': (1000, True), '庭一花を植えた': (1500, True)})
+        old = O._ngram_winner
+        O._ngram_winner = lambda texts: '庭一花を植えた'
+        tok = O.ROMAJI_PLACING.set(True)
+        try:
+            self.assertIsNone(O._pick(seen, 3000))
+            with _Env(CN_ROMAJI_NGRAM_OVER_BEST='0'):
+                self.assertEqual(O._pick(seen, 3000)[0], '庭一花を植えた')
+        finally:
+            O.ROMAJI_PLACING.reset(tok)
+            O._ngram_winner = old
+        # かなの道（ROMAJI_PLACING の外）は今までどおり
+        O._ngram_winner = lambda texts: '庭一花を植えた'
+        try:
+            self.assertEqual(O._pick(seen, 3000)[0], '庭一花を植えた')
+        finally:
+            O._ngram_winner = old
+
+
+    def test_romaji_kana_verb_latin(self):
+        # ローマ字の道で、打ち残しの英字と一緒にかなの用言に見えた所（ひた）を替えた直しは守りで戻さない（作った例）
+        import odd_respell as O
+        line = '書類を送りまsjひたので'
+        result = {'corrected': line, 'odd_spans': [[6, 8]]}
+        out = {'corrected': '書類を送りましたので', 'odd_spans': []}
+        tok = O.GUARD_ROMAJI.set(True)
+        try:
+            self.assertEqual(O._kana_verb_guard(result, out, line)['corrected'], '書類を送りましたので')
+            with _Env(CN_ROMAJI_KANA_VERB_LATIN='0'):
+                self.assertEqual(O._kana_verb_guard(result, out, line)['corrected'], line)
+        finally:
+            O.GUARD_ROMAJI.reset(tok)
+
+    def test_romaji_entry_far(self):
+        # ローマ字の道で、入口が英字の残る所を打った読みの1打・2打の戻しで説明できない形に直したら戻して紫。作った例
+        import correction_entry as CE
+        line = '明日のさｙ号を見る'
+        r = CE._romaji_entry_far(line, {'corrected': '明日の参考を見る', 'changed': True}, 'romaji')
+        self.assertEqual(r['corrected'], line)
+        self.assertEqual(r['odd_spans'], [(3, 6)])
+        # 1打の入れ替えで説明できる直し・抜けの戻しはそのまま
+        r = CE._romaji_entry_far(line, {'corrected': '明日の作業を見る', 'changed': True}, 'romaji')
+        self.assertEqual(r['corrected'], '明日の作業を見る')
+        r = CE._romaji_entry_far('昨日はかいhしゃに行った', {'corrected': '昨日は会社に行った', 'changed': True}, 'romaji')
+        self.assertEqual(r['corrected'], '昨日は会社に行った')
+        # 英字だけの語の直しは見ない
+        r = CE._romaji_entry_far('XYZ（例の略語）の話', {'corrected': 'XYA（例の略語）の話', 'changed': True}, 'romaji')
+        self.assertEqual(r['corrected'], 'XYA（例の略語）の話')
+        # かなの道・切り替え 0 は今までどおり
+        r = CE._romaji_entry_far(line, {'corrected': '明日の参考を見る', 'changed': True}, 'kana')
+        self.assertEqual(r['corrected'], '明日の参考を見る')
+        with _Env(CN_ROMAJI_ENTRY_FAR='0'):
+            r = CE._romaji_entry_far(line, {'corrected': '明日の参考を見る', 'changed': True}, 'romaji')
+            self.assertEqual(r['corrected'], '明日の参考を見る')
+
+    def test_lone_letter_spots(self):
+        # かな・漢字に挟まれた英小文字1字（n 以外）だけ。片仮名・数字・記号・大文字に接する英字は見ない
+        import lone_letter_mark as M
+        self.assertEqual(M.spots('m氏朝お茶を飲む'), [0])
+        self.assertEqual(M.spots('夕方から雪が腑r区らしい'), [7])
+        self.assertEqual(M.spots('込むｘギフト'), [])
+        self.assertEqual(M.spots('100gあたり'), [])
+        self.assertEqual(M.spots('A社の製品'), [])
+        self.assertEqual(M.spots('そのn文字目'), [])
+        got = M._add('m氏朝お茶を飲む', {'corrected': 'm氏朝お茶を飲む', 'odd_spans': []})
+        self.assertEqual(got['odd_spans'], [(0, 1)])
+
+
+class DoonCue(unittest.TestCase):
+    """よくある同音異義語を相手の語の表で書き分ける（doon_cue・2026-12-10 同音異義語の担当）。作った例"""
+
+    def _fix(self, line):
+        import doon_cue as D
+        return [(line[a:b], new) for a, b, new, _why in D.find(line)]
+
+    def test_fix_by_mate(self):
+        self.assertEqual(self._fix('これ意外の方法はない。'), [('意外', '以外')])
+        self.assertEqual(self._fix('環境問題に感心がある。'), [('感心', '関心')])
+        self.assertEqual(self._fix('薬が聞いてきた。'), [('聞い', '効い')])
+        self.assertEqual(self._fix('意見が別れた。'), [('別れ', '分かれ')])
+
+    def test_more_members(self):
+        # 版2: 同じ読みのよく使う語を組に足した（いし に 石・医師・遺志 ほか）
+        self.assertEqual(self._fix('意志に相談する。'), [('意志', '医師')])
+        self.assertEqual(self._fix('父の意志を継ぐ。'), [('意志', '遺志')])
+        self.assertEqual(self._fix('時期社長が決まった。'), [('時期', '次期')])
+        self.assertEqual(self._fix('話を聴く。'), [])
+
+    def test_v3_more_readings(self):
+        # 版3（同音異義語の担当(2)）: 版2 に無い読みの組（漢語と訓）
+        self.assertEqual(self._fix('自身を持って話す。'), [('自身', '自信')])
+        self.assertEqual(self._fix('検討がつかない。'), [('検討', '見当')])
+        self.assertEqual(self._fix('事態の収集がつかない。'), [('収集', '収拾')])
+        self.assertEqual(self._fix('活動の一貫として行う。'), [('一貫', '一環')])
+        self.assertEqual(self._fix('喉が乾いた。'), [('乾い', '渇い')])
+        self.assertEqual(self._fix('会社に努める。'), [('努める', '勤める')])
+        self.assertEqual(self._fix('過半数を締める。'), [('締める', '占める')])
+        for line in ('財布に硬貨がある。', '私立より公立がいい。', '抗議を受ける。', '戸を締める。', '別の画面に移す。',
+                     '寿命が伸びる。', '私自信がない。', '交通規制中です。', '野性の勘が働く。', '確信的な口調。',
+                     '試合の観戦者。', '研究期間を延ばす。', '体温を計る。', '体温を測る。', '文字を描く'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_shape_and_corpus(self):
+        # 版4: 名詞＋する・名詞＋な の形、例文の組の回数、助詞と語の間の副詞1つ、数＋以上
+        self.assertEqual(self._fix('それを歓声するのに休日を使った。'), [('歓声', '完成')])
+        self.assertEqual(self._fix('この部屋はとても熱いですね。'), [('熱い', '暑い')])
+        self.assertEqual(self._fix('4万人異常が購入した。'), [('異常', '以上')])
+        self.assertEqual(self._fix('彼らはホテルに突いた。'), [('突い', '着い')])
+
+    def test_guards_from_doon2(self):
+        # 同音異義語(2) の指摘: 副詞を挟んでも例文の組の守り、辞書でサ変でない名詞＋する
+        self.assertEqual(self._fix('音楽をよく聞く。'), [])
+        self.assertEqual(self._fix('返信してください。'), [])
+        self.assertEqual(self._fix('誤字していた。'), [])
+
+    def test_person_time_class(self):
+        # 版5: 人を表す語＋に＋合う → 会う（名詞を修飾する形・物が主語の文は見ない）、時を表す語＋が＋立つ → 経つ
+        self.assertEqual(self._fix('トムは同級生に合った。'), [('合っ', '会っ')])
+        self.assertEqual(self._fix('年月が立った。'), [('立っ', '経っ')])
+        for line in ('子供に合った教育を考える。', 'その服は彼に合わない。', '今日も立っている。', '私に合う仕事を探す。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_class_back_off(self):
+        # 例文に組がそのまま無くても、名詞の意味の分類で 着く/付く を比べる（直すか紫）
+        got = self._fix('警察が事故現場に付いた。')
+        self.assertEqual([g[0] for g in got], ['付い'])
+
+    def test_shape_corpus_switch(self):
+        with mock.patch.dict(os.environ, {'CN_DOON_SHAPE': '0', 'CN_DOON_CORPUS': '0'}):
+            self.assertEqual(self._fix('それを歓声するのに休日を使った。'), [])
+
+    def test_case_topic_and_suffix(self):
+        # doon_05: 格助詞＋は/も（彼には・彼女にも）も 格助詞 と見る。形容詞の語幹＋さ（篤さ）は組の証にしない
+        self.assertEqual(self._fix('彼には合いたくないよ。'), [('合い', '会い')])
+        self.assertEqual(self._fix('彼女にも合った。'), [('合っ', '会っ')])
+        self.assertEqual(self._fix('彼には会わない。'), [])
+        self.assertEqual(self._fix('駅には九時に着いた。'), [])
+        self.assertEqual(self._fix('私たちの体重を支えるだけの篤さが氷にはないんです。'), [])
+        self.assertEqual(self._fix('補正対照の行。'), [('対照', '対象')])
+        self.assertEqual(self._fix('比較対照の表。'), [])
+        self.assertEqual(self._fix('このプロジェクトを勧めるべきだ。'), [('勧める', '進める')])
+        # 書いた名詞と同じ分類の名詞（会議・打ち合わせ）が 開く と組むので、例文の組では 講座→口座 にしない
+        import doon_cue as D
+        m = [('講座', ()), ('口座', ())]
+        self.assertTrue(D._class_keep('を', '開く', '講座', m))
+        self.assertFalse(D._class_keep('を', '開く', '口座', m))
+        with mock.patch.dict(os.environ, {'CN_DOON_CORPUS_CLASS_KEEP': '0'}):
+            self.assertFalse(D._class_keep('を', '開く', '講座', m))
+        with mock.patch.dict(os.environ, {'CN_DOON_CASE_TOPIC': '0'}):
+            self.assertEqual(self._fix('彼には合いたくないよ。'), [])
+
+    def test_same_cue_pick(self):
+        # doon_05: 合った手がかりが 聞く・聴く の両方で同じ（話.を）なら、例文でよく使う 聞く に直す
+        self.assertEqual(self._fix('私の話を効いてますか。'), [('効い', '聞い')])
+        self.assertEqual(self._fix('話を聴いた。'), [])
+        self.assertEqual(self._fix('エアコンが利いている。'), [])
+        with mock.patch.dict(os.environ, {'CN_DOON_SAME_CUE': '0'}):
+            self.assertEqual([x[1] for x in self._fix('私の話を効いてますか。')], [None])
+
+    def test_touched_noun_is_not_a_mate(self):
+        # doon_05: 同じ find で直す名詞（自己→事故）を、すぐ後ろの述語の手がかり（人と組む 会う）にしない
+        import doon_cue as D
+        import doon_cue_table as T
+        old = T.TABLE
+        try:
+            # 表に じこ の組がもう在れば（版5）、それを使う
+            T.TABLE = old if 'じこ\t事故' in old else old + '\nじこ\t事故\t交通+\nじこ\t自己\t+紹介\n'
+            D._groups.cache_clear()
+            self.assertEqual(self._fix('交通自己に遭った。'), [('自己', '事故')])
+            with mock.patch.dict(os.environ, {'CN_DOON_TOUCHED_NEAR': '0'}):
+                self.assertEqual(self._fix('交通自己に遭った。'), [('自己', '事故'), ('遭っ', '会っ')])
+        finally:
+            T.TABLE = old
+            D._groups.cache_clear()
+
+    def test_onbin_verb(self):
+        # doon_06: 名詞＋を＋（を と組まない動詞の た・て の形）は、同じ読みの形で を と組む動詞へ（勝った → 買った・飼った）
+        self.assertEqual(self._fix('パンを勝って帰った。'), [('勝っ', '買っ')])
+        self.assertEqual(self._fix('犬を勝っている。'), [('勝っ', '飼っ')])
+        self.assertEqual([x[1] for x in self._fix('朝ご飯を勝った。')], [None])
+        self.assertEqual(self._fix('試合に勝った。'), [])
+        self.assertEqual(self._fix('彼を勝った。'), [])
+        with mock.patch.dict(os.environ, {'CN_DOON_ONBIN': '0'}):
+            self.assertEqual(self._fix('パンを勝って帰った。'), [])
+
+    def test_case_no_and_ga_no(self):
+        # doon_08: 格助詞＋の（問い合わせへの・友達との）と、名詞を修飾する節の の（確率の高いもの）も手がかりで見る
+        self.assertEqual(self._fix('問い合わせへの解答が遅れた。'), [('解答', '回答')])
+        self.assertEqual(self._fix('最も確立の高いものを選ぶ。'), [('確立', '確率')])
+        self.assertEqual(self._fix('質問への回答。'), [])
+        self.assertEqual(self._fix('成功の確率が高い。'), [])
+        self.assertEqual(self._fix('経費の生産は月末までに。'), [('生産', '精算')])
+        self.assertEqual(self._fix('価格の改訂のお知らせ。'), [('改訂', '改定')])
+        self.assertEqual(self._fix('栄養を取る。'), [])      # 摂る（表外の訓）には直さない
+        with mock.patch.dict(os.environ, {'CN_DOON_CASE_NO': '0', 'CN_DOON_GA_NO': '0'}):
+            self.assertEqual(self._fix('問い合わせへの解答が遅れた。'), [])
+            self.assertEqual(self._fix('最も確立の高いものを選ぶ。'), [])
+
+    def test_second_pass(self):
+        # doon_09: 直した後の行でもう一度見る（交通自己に会った → 交通事故に遭った）
+        import doon_cue as D
+        if D._groups().get('事故') is None:
+            self.skipTest('じこ の組が無い')
+        base = {'changed': False, 'spans': [], 'original_spans': [], 'odd_spans': [], 'odd_reasons': [], 'details': []}
+        line = '交通自己に会った。'
+        self.assertEqual(D.fix(line, dict(base, corrected=line))['corrected'], '交通事故に遭った。')
+        with mock.patch.dict(os.environ, {'CN_DOON_SECOND_PASS': '0'}):
+            self.assertEqual(D.fix(line, dict(base, corrected=line))['corrected'], '交通事故に会った。')
+
+    def test_more_specials(self):
+        # doon_10: 手がかりの <動>+（動詞の連用形の後ろ）・<動物>.p・<数>.p、て+ 立つ・お+ 会う・これ+ 以上 ほか
+        self.assertEqual(self._fix('だまし会うくらいだ。'), [('会う', '合う')])
+        self.assertEqual(self._fix('ねずみが泣いた。'), [('泣い', '鳴い')])
+        self.assertEqual(self._fix('子供が鳴いている。'), [('鳴い', '泣い')])
+        self.assertEqual(self._fix('彼は木にもたれて経っていた。'), [('経っ', '立っ')])
+        self.assertEqual(self._fix('お遭いしたいです。'), [('遭い', '会い')])
+        self.assertEqual(self._fix('これ異常何も読みたくない。'), [('異常', '以上')])
+        self.assertEqual(self._fix('それは利き飽きたよ。'), [('利き', '聞き')])
+        for line in ('彼女と出会った。', '英語を聴き取る。', '家が建っている。', '鳥が鳴く。', '以上です。'):
+            self.assertEqual(self._fix(line), [], line)
+        with mock.patch.dict(os.environ, {'CN_DOON_VERB_STEM': '0'}):
+            self.assertEqual(self._fix('だまし会うくらいだ。'), [])
+
+    def test_gap_ni_and_arg_ga_no(self):
+        # doon_11: を と X の間の「名詞＋に」1つを飛ばす（道を私に効いた）、修飾節の の（色の着いた結果）
+        self.assertEqual(self._fix('道を私に効いた。'), [('効い', '聞い')])
+        self.assertEqual(self._fix('色の着いた結果を見る。'), [('着い', '付い')])
+        self.assertEqual(self._fix('色の付いた紙。'), [])
+        self.assertEqual(self._fix('道を駅で聞いた。'), [])
+        with mock.patch.dict(os.environ, {'CN_DOON_GAP_NI': '0', 'CN_DOON_GA_NO': '0'}):
+            self.assertEqual(self._fix('道を私に効いた。'), [])
+            self.assertEqual(self._fix('色の着いた結果を見る。'), [])
+
+    def test_common_member_cues(self):
+        # doon_12: 組のよく使う語に手がかりを足した（違法行為・自己紹介・時期尚早・並行処理・胸に熱い ほか）
+        self.assertEqual(self._fix('彼は違法好意をした。'), [('好意', '行為')])
+        self.assertEqual(self._fix('平行処理を行う。'), [('平行', '並行')])
+        self.assertEqual(self._fix('胸に暑いものが込み上げる。'), [('暑い', '熱い')])
+        self.assertEqual(self._fix('奥さんの様子を聴いて下さい。'), [('聴い', '聞い')])
+        for line in ('照会状を送る。', '紹介状を書く。', '原稿の構成。', '彼の好意に感謝。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_time_count(self):
+        # doon_13: 数＋時の助数詞の後ろの 建つ・絶つ は 経つ（3年建った・２時間ほど建った）。立つ はそのまま（1時間立っていた）
+        self.assertEqual(self._fix('3年建った。'), [('建っ', '経っ')])
+        self.assertEqual(self._fix('２時間ほど建った。'), [('建っ', '経っ')])
+        self.assertEqual(self._fix('1時間立っていた。'), [])
+        self.assertEqual(self._fix('5人立っている。'), [])
+        with mock.patch.dict(os.environ, {'CN_DOON_TIME_COUNT': '0'}):
+            self.assertEqual(self._fix('3年建った。'), [])
+
+    def test_valency_in_group(self):
+        # doon_13: 組の中で を を受けない動詞に を が付いた所（ことを効かれた・一覧を空いた）は を を受ける組の語へ
+        self.assertEqual(self._fix('両親のことを効かれた。'), [('効か', '聞か')])
+        # 一覧＋を＋開く は例文の組にも意味の分類にも無いので、候補が1つでも紫まで（補正担当 12-11 CN_DOON_OBJ_UNSUPPORTED）
+        self.assertEqual(self._fix('一覧を空いたまま押す。'), [('空い', None)])
+        with mock.patch.dict(os.environ, {'CN_DOON_OBJ_UNSUPPORTED': '0'}):
+            self.assertEqual(self._fix('一覧を空いたまま押す。'), [('空い', '開い')])
+        for line in ('気を利かせる。', '腹を空かせた子犬。', '口を利く。', 'おなかが空いた。', '右ボタンを離したあと。'):
+            self.assertEqual(self._fix(line), [], line)
+        with mock.patch.dict(os.environ, {'CN_DOON_VALENCY': '0'}):
+            self.assertEqual(self._fix('一覧を空いたまま押す。'), [])
+
+    def test_formal_noun_and_more(self):
+        # doon_14: 会う際・会うとき の 際・とき は名詞の修飾と見ない（会長に遭う際 → 会う）、明ける＋を → 開ける ほか
+        self.assertEqual(self._fix('会長に遭う際には丁寧に。'), [('遭う', '会う')])
+        self.assertEqual(self._fix('私は封筒を明けて手紙を出した。'), [('明け', '開け')])
+        self.assertEqual(self._fix('非精算的な作業。'), [('精算', '生産')])
+        for line in ('彼に合う服。', '彼女に合いそうな色を選んだ。', '彼に合うように直す。', '夜が明けた。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_unit_who_and_cues(self):
+        # doon_15: 数＋単位の名詞（1,000ユーロ）の後ろ・誰＋に を人と見る・表の手がかり（説明が付く・この時期・コーヒー熱い）
+        self.assertEqual(self._fix('1,000ユーロ異常使った。'), [('異常', '以上')])
+        self.assertEqual(self._fix('彼女は誰にも遭いに行かなかった。'), [('遭い', '会い')])
+        self.assertEqual(self._fix('説明が着かない。'), [('着か', '付か')])
+        self.assertEqual(self._fix('この次期に雪が降る。'), [('次期', '時期')])
+        self.assertEqual(self._fix('このコーヒー暑くて飲めない。'), [('暑く', '熱く')])
+        for line in ('5キロ以上歩いた。', 'この次期社長は若い。', '彼は誰にも会わなかった。', '異常なし。', '駅に着いた。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_weekday_want_and_half(self):
+        # doon_16: 曜日＋に＋会う・聞く＋たい/れる（同じ手がかりは 聞く へ）・数＋助数詞＋半＋経つ・表の手がかり
+        self.assertEqual(self._fix('月曜日に合おう。'), [('合お', '会お')])
+        self.assertEqual(self._fix('教えて。効きたい！'), [('効き', '聞き')])
+        self.assertEqual(self._fix('学び始めて1年半絶ちました。'), [('絶ち', '経ち')])
+        self.assertEqual(self._fix('感情や情緒を現す。'), [('現す', '表す')])
+        for line in ('音楽を聴きたい。', 'どこで聴いたの？', 'その時代に合った方法。', '姿を現す。', '1年半立っていた。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_experience_and_more(self):
+        # doon_17: 〜たことがある の 合う/遭う → 会う（前が が・は・も・に・と や物の主語なら見ない）・表の手がかり
+        self.assertEqual(self._fix('以前に一度合ったことがあった。'), [('合っ', '会っ')])
+        self.assertEqual(self._fix('明日またここで合いましょう。'), [('合い', '会い')])
+        self.assertEqual(self._fix('彼は早く付きすぎた。'), [('付き', '着き')])
+        for line in ('サイズが合ったことがない。', 'この靴は足に合ったことがない。', '事故に遭ったことがある。',
+                     '気温が70％を越える。', '計算がぴったり合ったことはない。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_godan_shape(self):
+        # doon_18: 一段の語には無い五段の形（変えった・変えりなさい）→ 同じ読みの五段の語（帰る・返る）
+        self.assertEqual(self._fix('疲れたから、家に変えったんだ。'), [('変えっ', '帰っ')])
+        self.assertEqual(self._fix('家に変えりなさい。'), [('変えり', '帰り')])
+        self.assertEqual(self._fix('我に替えった。'), [('替えっ', '返っ')])
+        self.assertEqual(self._fix('会合は月に２回空かれる。'), [('空か', '開か')])
+        for line in ('考えを変えれば良い。', '色を変えられる。', '着物を着ったら', '服を着替えった。', '席が空かれる。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_purpose_plan_and_more(self):
+        # doon_19: 連用形＋に＋行く/来る（合いに来て→会いに）・会うつもり/予定 は名詞の修飾と見ない・表の手がかり
+        self.assertEqual(self._fix('たまには合いに来て下さい。'), [('合い', '会い')])
+        self.assertEqual(self._fix('私は明日その男に合う予定だ。'), [('合う', '会う')])
+        self.assertEqual(self._fix('全体の見た目が替わるようにした。'), [('替わる', '変わる')])
+        self.assertEqual(self._fix('その一行が明日代えってくる。'), [('代えっ', '帰っ')])
+        for line in ('彼に合う服。', '事故に遭いに行くようなものだ。', '彼に代わって謝る。', '写真を撮った。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_ichidan_shape(self):
+        # doon_20: 五段の語に一段の形（帰ない・帰てしまう）。一段の語の手がかりが1つ合えば直し、ほかは紫、五段の語の手がかりが合えば見ない
+        self.assertEqual(self._fix('私は決して自分の決心を帰ない。'), [('帰', '変え')])
+        self.assertEqual(self._fix('予定を帰た。'), [('帰', '変え')])
+        self.assertEqual(self._fix('家に帰た。'), [])
+        self.assertEqual(self._fix('ペースの早い会話。'), [('早い', '速い')])
+        for line in ('家に帰った。', '早く帰ります。', '考えを変えた。', '空く時間。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_see_and_press(self):
+        # doon_21: のを＋みる → 見る・見るほど・見過ぎ、キーの名前＋を＋おす → 押す
+        self.assertEqual(self._fix('川を泳いで渡っているのを看た。'), [('看', '見')])
+        self.assertEqual(self._fix('見れば診るほど綺麗だ。'), [('診る', '見る')])
+        self.assertEqual(self._fix('Enterを推すと消えます。'), [('推す', '押す')])
+        self.assertEqual(self._fix('タブのホイール異動。'), [('異動', '移動')])   # doon_24
+        self.assertEqual(self._fix('人事異動。'), [])
+        self.assertEqual(self._fix('表示のずれを治した。'), [('治し', '直し')])   # doon_25
+        self.assertEqual(self._fix('風邪を治した。'), [])
+        self.assertEqual(self._fix('ロングさんに合ったら伝えて。'), [('合っ', '会っ')])   # doon_26
+        self.assertEqual(self._fix('遅かれ速かれ解放される。'), [('速かれ', '早かれ')])   # doon_27
+        self.assertEqual(self._fix('二度と彼に遭うことはないだろう。'), [('遭う', '会う')])
+        for line in ('この仕事は私に合っている。', '私に合う服。', '事故に遭うことはない。'):
+            self.assertEqual(self._fix(line), [], line)
+        for line in ('患者を診るのを手伝った。', '医者が診るのを待った。', '彼を候補に推す。', '映画を観る。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_shared_suffix_keep(self):
+        # doon_22: 両方の語に付く手がかりは両方に置く（回答欄・解答者・規定値・鑑賞用・照会文・課程内・補償期間 を書き換えない）
+        for line in ('回答欄に書く。', '模範回答。', '解答者が答えた。', '解答期限。', '規定値を使う。', '鑑賞用の花。',
+                     '照会文を送る。', '課程内の授業。', '補償期間。'):
+            self.assertEqual(self._fix(line), [], line)
+        self.assertEqual(self._fix('問い合わせに解答した。'), [('解答', '回答')])
+        for line in ('指示者に従う。', '照会者の名前。', '障害保険に入る。', '熱い夏が始まる。'):   # doon_23
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_kun_more(self):
+        # doon_07: 文化庁「異字同訓」の訓の続き（かえる・きる・なおす・あく ほか）
+        self.assertEqual(self._fix('家に変える。'), [('変える', '帰る')])
+        self.assertEqual(self._fix('電話を着る。'), [('着る', '切る')])
+        self.assertEqual(self._fix('病気を直す。'), [('直す', '治す')])
+        self.assertEqual(self._fix('席が開いている。'), [('開い', '空い')])
+        self.assertEqual(self._fix('ファイルを回答する。'), [('回答', '解凍')])
+        for line in ('家に帰る。', '髪を切る。', '見る目が変わる。', 'ドアが開いた。', '質問に回答する。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v4_more_readings(self):
+        # 版4（同音異義語の担当(2)）: 仕事・技術・日常のよく使う語の組
+        self.assertEqual(self._fix('出超費を申請する。'), [('出超', '出張')])
+        self.assertEqual(self._fix('違憲を述べる。'), [('違憲', '意見')])
+        self.assertEqual(self._fix('参考思料を添える。'), [('思料', '資料')])
+        self.assertEqual(self._fix('児童保存を有効にする。'), [('児童', '自動')])
+        self.assertEqual(self._fix('自署を引く。'), [('自署', '辞書')])
+        self.assertEqual(self._fix('桜が割いた。'), [('割い', '咲い')])
+        self.assertEqual(self._fix('修正する必用がある。'), [('必用', '必要')])
+        for line in ('機能的に考える。', '帰納的に考える。', '開場時間に遅れた。', '支店を変える。', '車内システムを入れ替える。',
+                     '社内販売の案内。', '競技会に出る。', 'イベント開場は十時です。', '生理的に無理だ。', '飼料を与える。',
+                     '校長が話した。', '株主総会の日。', '期限を守る。', '機嫌がいい。', '祖父が逝った。',
+                     '参加を希望される方は、金曜日までに返信してください。', '誤字していた'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v5_more_readings(self):
+        # 版5（同音異義語の担当(2)）: 事故/自己・口座/講座・避難/非難・駐車/注射 ほか、訓 尋ねる/訪ねる・沸く/湧く ほか
+        self.assertEqual(self._fix('交通自己に遭った。')[0], ('自己', '事故'))
+        self.assertEqual(self._fix('銀行講座に振り込む。'), [('講座', '口座')])
+        self.assertEqual(self._fix('非難所に向かう。'), [('非難', '避難')])
+        self.assertEqual(self._fix('注射場が満車だ。'), [('注射', '駐車')])
+        self.assertEqual(self._fix('予防摂取を受ける。'), [('摂取', '接種')])
+        self.assertEqual(self._fix('身長な判断が要る。'), [('身長', '慎重')])
+        self.assertEqual(self._fix('駅までの道を訪ねる。'), [('訪ねる', '尋ねる')])
+        self.assertEqual(self._fix('興味が沸く。'), [('沸く', '湧く')])
+        self.assertEqual(self._fix('切手を張る。'), [('張る', '貼る')])
+        self.assertEqual(self._fix('期待に答える。'), [('答える', '応える')])
+        for line in ('自己管理が大切だ。', '公園中を探した。', '後援会の集まり。', '兵器で攻撃する。', '協力に感謝する。',
+                     '市場最高値を更新した。', '講座を開設する。', '死亡者が出た。', '大気中の二酸化炭素。', '投稿日を見る。',
+                     '戦闘車両が並ぶ。', '資格情報を入れる。', '企業家として成功した。', '行程表を作る。', '交替制で働く。',
+                     '消化器内科に行く。', '得意な科目は数学だ。', '科学者になりたい。', '医療危機を訴える。',
+                     '声が上がっています。', '道を尋ねる。', '友人を訪ねる。', '手を放す。', '雨が上がった。', '講座を開く。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v6_more_readings(self):
+        # 版6（同音異義語の担当(2)）: 最小/最少・気候/機構・初期/書記・成果/青果・公式/硬式・早期/想起 ほか
+        self.assertEqual(self._fix('書記設定に戻す。'), [('書記', '初期')])
+        self.assertEqual(self._fix('機構変動の影響。'), [('機構', '気候')])
+        self.assertEqual(self._fix('硬式サイトを見る。'), [('硬式', '公式')])
+        self.assertEqual(self._fix('想起発見が大切だ。'), [('想起', '早期')])
+        self.assertEqual(self._fix('血統値が高い。'), [('血統', '血糖')])
+        for line in ('青果物を買う。', '公式球を使う。', '医院長に会う。', '支社数が増えた。', '市政を正す。', '回送中のバス。',
+                     '改装車に乗る。', '最少人数で回す。', '全身全霊で取り組む。', '総合商社に勤める。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v7_more_readings(self):
+        # 版7（同音異義語の担当(2)）: 漢字/幹事・指揮/士気・手動/主導・優先/有線・名刺/名詞・電気/伝記 ほか
+        self.assertEqual(self._fix('幹事変換がうまくいかない。'), [('幹事', '漢字')])
+        self.assertEqual(self._fix('主導運転に切り替える。'), [('主導', '手動')])
+        self.assertEqual(self._fix('有線順位を決める。'), [('有線', '優先')])
+        self.assertEqual(self._fix('名詞交換をする。'), [('名詞', '名刺')])
+        self.assertEqual(self._fix('伝記代が高い。'), [('伝記', '電気')])
+        for line in ('女性事業家に会う。', '占拠運動が広がる。', '事前活動をする。', '感情線を見る。', '演技がいい。',
+                     '賢明に判断する。', '懸命な努力。', '賢明な判断。', '年度末の処理。', '対抗戦に出る。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v8_more_readings(self):
+        # 版8（同音異義語の担当(2)）: 明細/迷彩・救命/究明・現金/厳禁・受信/受診・派遣/覇権・心肺/心配 ほか
+        self.assertEqual(self._fix('給与迷彩を確認する。'), [('迷彩', '明細')])
+        self.assertEqual(self._fix('受診箱を開く。'), [('受診', '受信')])
+        self.assertEqual(self._fix('覇権社員として働く。'), [('覇権', '派遣')])
+        self.assertEqual(self._fix('心配停止の状態。'), [('心配', '心肺')])
+        self.assertEqual(self._fix('定食に就く。'), [('定食', '定職')])
+        for line in ('清浄化を進める。', '資産表を作る。', '受診者が増えた。', '終業時間になった。', '公示中の物件。',
+                     '休職者が出た。', '民族学を学ぶ。', '医療品を届ける。', '心配をかける。', '食堂で食べる。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v9_more_readings(self):
+        # 版9（同音異義語の担当(2)）: 紳士/真摯・交際/虹彩・慰謝/医者・芳香/方向・書道/初動 ほか
+        self.assertEqual(self._fix('真摯服を買う。'), [('真摯', '紳士')])
+        self.assertEqual(self._fix('交際認証を使う。'), [('交際', '虹彩')])
+        self.assertEqual(self._fix('医者料を払う。'), [('医者', '慰謝')])
+        self.assertEqual(self._fix('方向剤を置く。'), [('方向', '芳香')])
+        self.assertEqual(self._fix('書道捜査が大切だ。'), [('書道', '初動')])
+        for line in ('紳士な対応。', '宣戦布告。', '不変の真理。', '退化した器官。', '主将を務める。', '公認会計士になる。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v10_more_kun(self):
+        # 版10（同音異義語の担当(2)）: 訓の続き 降る/振る・履く/吐く・解く/溶く・負う/追う・煮る/似る・荒い/粗い ほか
+        self.assertEqual(self._fix('雨が振ってきた。'), [('振っ', '降っ')])
+        self.assertEqual(self._fix('靴を吐く。'), [('吐く', '履く')])
+        self.assertEqual(self._fix('卵を解く。'), [('解く', '溶く')])
+        self.assertEqual(self._fix('責任を追う。'), [('追う', '負う')])
+        self.assertEqual(self._fix('母に煮ている。'), [('煮', '似')])
+        self.assertEqual(self._fix('画像が荒い。'), [('荒い', '粗い')])
+        # 神話性 も正しい語なので、親和性 には直さず紫だけ（版9 の +性 を弱くした）
+        self.assertEqual(self._fix('神話性が高い。'), [('神話', None)])
+        for line in ('背中を負う。', '心が折れる。', '夕日に映える。', '寄り添う。', '気を静める。', '雨が降る。', '手を振る。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v11_more_words(self):
+        # 版11（同音異義語の担当(2)）: 和語の名詞 花/鼻・雨/飴・橋/箸・仲/中 と 原状/現状・決行/欠航/血行 ほか
+        self.assertEqual(self._fix('鼻が咲いた。'), [('鼻', '花')])
+        self.assertEqual(self._fix('箸を渡る。'), [('箸', '橋')])
+        self.assertEqual(self._fix('彼とは中がいい。'), [('中', '仲')])
+        self.assertEqual(self._fix('現状回復して返す。'), [('現状', '原状')])
+        self.assertEqual(self._fix('欠航促進の体操。'), [('欠航', '血行')])
+        for line in ('皮製の椅子。', '結構です。', '中が見える。', '目が出る。', '橋の端を歩く。', '花が好きだ。', '雨が止んだ。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v12_more_kango(self):
+        # 版12（同音異義語の担当(2)）: よく使う漢語の残り 実体/実態・自律/自立・一体/一帯・基板/基盤・重傷/重症 ほか
+        self.assertEqual(self._fix('実態経済が冷える。'), [('実態', '実体')])
+        self.assertEqual(self._fix('自立神経を整える。'), [('自立', '自律')])
+        self.assertEqual(self._fix('周辺一体が停電した。'), [('一体', '一帯')])
+        self.assertEqual(self._fix('回路基盤を作る。'), [('基盤', '基板')])
+        self.assertEqual(self._fix('重症を負った。'), [('重症', '重傷')])
+        for line in ('地域一体となって取り組む。', '自立的に動く。', '重傷者が出た。', '親権に関する話。', '等価性を示す。', '値上げは必至だ。', '生成水を使う。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v13_more_kango2(self):
+        # 版13（同音異義語の担当(2)）: よく使う漢語の残り(2) 台風一過・細心の注意・無色透明・音信不通 ほか
+        self.assertEqual(self._fix('台風一家の青空。'), [('一家', '一過')])
+        self.assertEqual(self._fix('最新の注意を払う。'), [('最新', '細心')])
+        self.assertEqual(self._fix('無職透明の液体。'), [('無職', '無色')])
+        self.assertEqual(self._fix('音信普通になった。'), [('普通', '不通')])
+        self.assertEqual(self._fix('一新上の都合で辞める。'), [('一新', '一身')])
+        for line in ('電車が普通だ。', '有意な差がある。', '有意に高い。', '最新の情報。', '一世を風靡した。', '正装で出席する。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v14_more_kango3(self):
+        # 版14（同音異義語の担当(2)）: よく使う漢語の残り(3) 梅雨前線・人手不足・自給自足・交通渋滞・食べ放題 ほか
+        self.assertEqual(self._fix('梅雨全線が停滞する。'), [('全線', '前線')])
+        self.assertEqual(self._fix('人出不足に悩む。'), [('人出', '人手')])
+        self.assertEqual(self._fix('時給自足の生活。'), [('時給', '自給')])
+        self.assertEqual(self._fix('交通重体に巻き込まれる。'), [('重体', '渋滞')])
+        self.assertEqual(self._fix('食べ邦題の店。'), [('邦題', '放題')])
+        for line in ('人手が多い。', '修飾先の名詞を探す。', '比較する。', '見栄えがいい。', '早急に対応する。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v15_more_kango4(self):
+        # 版15（同音異義語の担当(2)）: よく使う漢語の残り(4) 減価償却・賞味期限・人身事故・露天風呂 ほか
+        self.assertEqual(self._fix('減価焼却を計算する。'), [('焼却', '償却')])
+        self.assertEqual(self._fix('正味期限が切れた。'), [('正味', '賞味')])
+        self.assertEqual(self._fix('人心事故で遅れた。'), [('人心', '人身')])
+        self.assertEqual(self._fix('露店風呂に入る。'), [('露店', '露天')])
+        for line in ('平静を保つ。', '換算すると百円だ。', '所用で出かける。', 'これね、私が一番好きな科目なんだ。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_na_copula_not_cue(self):
+        # 語＋な＋の/ん/ので（以外なので・申請なんだ・合成なので）は 名詞＋だ でも言える。+な の手がかり・名詞＋な の形にしない
+        for line in ('以外なので困る。', '申請なんだ。', '腫瘍なのか心配だ。', '協力なのです。', '部分候補の合成なので全生成0ではない'):
+            self.assertEqual(self._fix(line), [], line)
+        self.assertEqual(self._fix('以外な結果だ。'), [('以外', '意外')])
+        self.assertEqual(self._fix('完成な住宅街。'), [('完成', '閑静')])
+        with mock.patch.dict(os.environ, {'CN_DOON_NA_COPULA': '0'}):
+            self.assertEqual(self._fix('以外なので困る。'), [('以外', '意外')])
+
+    def test_v16_more_kango5(self):
+        # 版16（同音異義語の担当(2)）: 漢語の残り(5) 人生の岐路・最善を尽くす・酒気帯び・不老長寿 ほか。+に の手がかりの見直し
+        self.assertEqual(self._fix('人生の帰路に立つ。'), [('帰路', '岐路')])
+        self.assertEqual(self._fix('最前を尽くす。'), [('最前', '最善')])
+        self.assertEqual(self._fix('手記帯び運転。'), [('手記', '酒気')])
+        self.assertEqual(self._fix('浮浪長寿の薬。'), [('浮浪', '不老')])
+        # 名詞＋に（幻覚に悩む・休息に入る・台頭に警戒・口語に訳す）は 厳格に・急速に・対等に・交互に と見ない
+        for line in ('休養ができた。', '読経がある。', '幻覚に悩む。', '休息に入る。', '台頭に警戒する。', '口語に訳す。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v17_wago_one_kanji(self):
+        # 版17（同音異義語の担当(2)）: 和語の1字の名詞 歯/葉/刃・腹・胸/旨・息・波・塩/潮・炭/墨・蜂/鉢 ほか
+        self.assertEqual(self._fix('葉ブラシで磨く。'), [('葉', '歯')])
+        self.assertEqual(self._fix('原が減った。'), [('原', '腹')])
+        self.assertEqual(self._fix('潮を振る。'), [('潮', '塩')])
+        self.assertEqual(self._fix('鉢に刺される。'), [('鉢', '蜂')])
+        for line in ('葉物野菜を買う。', '葉先が枯れる。', '脂性肌の人。', '隙がない。', '暇がある。', '八時に会う。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v18_three_member_groups(self):
+        # 版18（同音異義語の担当(2)）: 3語以上の組の残り 心筋梗塞・観葉植物・寝食を忘れる・新約聖書 ほか
+        self.assertEqual(self._fix('信金梗塞で倒れる。'), [('信金', '心筋')])
+        self.assertEqual(self._fix('慣用植物を置く。'), [('慣用', '観葉')])
+        self.assertEqual(self._fix('侵食を忘れる。'), [('侵食', '寝食')])
+        self.assertEqual(self._fix('新薬聖書を読む。'), [('新薬', '新約')])
+        for line in ('対極的な存在だ。', '同義的な語。', '推薦状を書く。'):
+            self.assertEqual(self._fix(line), [], line)
+        # 相手の語＋的/化/性 も語になる手がかりは紫だけ（週刊化・恒例化・原子的・計量化・不変的・機密性）
+        for line in ('週刊化する雑誌。', '恒例化した行事。', '原子的な操作。', '計量化する。', '不変的な性質。', '機密性が高い。'):
+            got = self._fix(line)
+            self.assertTrue(got and all(new is None for _w, new in got), line)
+
+    def test_v19_more_kango6(self):
+        # 版19（同音異義語の担当(2)）: 漢語の残り(6) 琴線に触れる・予断を許さない・情状酌量・夜行バス ほか
+        self.assertEqual(self._fix('金銭に触れる。'), [('金銭', '琴線')])
+        self.assertEqual(self._fix('余談を許さない。'), [('余談', '予断')])
+        self.assertEqual(self._fix('上場酌量の余地。'), [('上場', '情状')])
+        self.assertEqual(self._fix('夜光バスに乗る。'), [('夜光', '夜行')])
+        for line in ('先住者が残した物。', '縮小する。', '事情がある。', '出店者が集まる。', '登校者が少ない。', '要請者に返事する。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_suffix_rival_word_pair(self):
+        # 相手の語＋後ろの字 もふつうの語（不審感・作製日・規格書・侵入路・走行車・低温域・衣料費・減価率・能楽部・制動器・構内放送・情況証拠・個別訪問・矯正終了）は相手にも同じ手がかり
+        for line in ('不審感を抱く。', '作製日を記す。', '規格書を書く。', '侵入路を塞ぐ。', '走行車に注意。', '低温域で使う。',
+                     '衣料費が増えた。', '減価率を計算する。', '能楽部に入る。', '制動器が壊れた。',
+                     '不信感を抱く。', '企画書を書く。', '医療費が増えた。', '原価率を計算する。', '農学部に入る。', '青銅器の時代。',
+                     '構内放送が流れる。', '情況証拠しかない。', '個別訪問で説明する。', '矯正終了まで二年。',
+                     '校内放送が流れる。', '状況証拠しかない。', '戸別訪問をする。', '強制終了する。'):
+            self.assertEqual(self._fix(line), [], line)
+        self.assertEqual(self._fix('衣料機関に行く。'), [('衣料', '医療')])
+
+    def test_v20_more_kango7(self):
+        # 版20（同音異義語の担当(2)）: 漢語の残り(7) 不測の事態・満天の星・誠心誠意・至難の業・会心の一撃 ほか
+        self.assertEqual(self._fix('不足の事態に備える。'), [('不足', '不測')])
+        self.assertEqual(self._fix('満点の星空を見た。'), [('満点', '満天')])
+        self.assertEqual(self._fix('精神誠意を尽くす。'), [('精神', '誠心')])
+        self.assertEqual(self._fix('指南の業だ。'), [('指南', '至難')])
+        for line in ('睡眠不足が続く。', '満点を取った。', '精神的に疲れた。', '指南役を務める。', '市内を回る。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v21_more_kango8(self):
+        # 版21（同音異義語の担当(2)）: 漢語の残り(8) 満身創痍・絶好の機会・長蛇の列・信教の自由・遅滞なく ほか
+        self.assertEqual(self._fix('慢心創痍だ。'), [('慢心', '満身')])
+        self.assertEqual(self._fix('絶交の機会だ。'), [('絶交', '絶好')])
+        self.assertEqual(self._fix('長打の列ができた。'), [('長打', '長蛇')])
+        self.assertEqual(self._fix('心境の自由を守る。'), [('心境', '信教')])
+        for line in ('慢心する。', '絶交した。', '長打を打つ。', '心境を語る。', '大挙して押し寄せる。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v22_hom_misses(self):
+        # 版22（同音異義語の担当(2)）: 作り文 hom_cases の見逃しから 納期・病院・気をつける・値を検証・部屋に泊まる ほか
+        self.assertEqual(self._fix('農期が少し遅れる見込みです。'), [('農期', '納期')])
+        self.assertEqual(self._fix('この関数は例外を投げる。'), [])
+        self.assertEqual(self._fix('入力の根を検証する。'), [('根', '値')])
+        for line in ('木を植える。', '根を張る。', '車が止まった。', '美容院に行く。', '要領が悪い。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_v23_noun_no_noun(self):
+        # 版23（同音異義語の担当(2)）: 作り文の見逃しから 名詞＋の＋名詞 の手がかり（認証の期限・検索の精度・試験の環境・経費の精算 ほか）
+        self.assertEqual(self._fix('人称の期限が切れた。'), [('人称', '認証')])
+        self.assertEqual(self._fix('献策の精度を上げる。'), [('献策', '検索')])
+        self.assertEqual(self._fix('桂皮の精算を済ませる。'), [('桂皮', '経費')])
+        for line in ('人称を変える。', '後援の名義。', '車内で話す。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_cue_tail_purple(self):
+        # ほかの段が 語＋後ろの字（神聖書）まで紫にした所も、手がかりがその字なら直して紫を外す（CN_DOON_CUE_TAIL）
+        import doon_cue as D
+        line = '神聖書を出す。'
+        res = {'corrected': line, 'changed': False, 'spans': [], 'original_spans': [], 'details': [],
+               'odd_spans': [[0, 3]], 'odd_reasons': [(0, 3, '直し先を決められず元の語に戻しました')]}
+        out = D.fix(line, dict(res))
+        self.assertEqual(out['corrected'], '申請書を出す。')
+        self.assertEqual(out['odd_spans'], [])
+        with mock.patch.dict(os.environ, {'CN_DOON_CUE_TAIL': '0'}):
+            self.assertEqual(D.fix(line, dict(res))['corrected'], line)
+
+    def test_correct_lines_untouched(self):
+        for line in ('これ以外の方法はない。', '彼女は意外と優しい。', '彼の努力に感心した。', '安全保障の会議。',
+                     '機械があれば行きたい。', '音楽を聞く。', '彼に合う服。', '英文は brownfox 以外が直る。'):
+            self.assertEqual(self._fix(line), [], line)
+
+    def test_unsure_is_purple(self):
+        # これ意外に＝思いのほか とも読める・対象的 は 対照/対称 の2つ → 直さず紫
+        self.assertEqual(self._fix('これ意外に簡単だった。'), [('意外', None)])
+        self.assertEqual(self._fix('対象的な二人。'), [('対象', None)])
+
+    def test_line_head_has_no_left_mate(self):
+        # 行の頭の語は前の行から続く文のことがある。前を見る手がかりは使わない
+        self.assertEqual(self._fix('以外の方法はない。'), [])
+
+    def test_switch_off(self):
+        import doon_cue as D
+        with mock.patch.dict(os.environ, {'CN_DOON_CUE': '0'}):
+            r = {'corrected': 'これ意外の方法はない。', 'odd_spans': []}
+            self.assertIs(D.fix('これ意外の方法はない。', r), r)
+
+    def test_stage_listed(self):
+        import inspect
+        import correction_entry as ce
+        self.assertIn('doon_cue', [n for n, _ in ce.STAGES])
+        self.assertIn('import doon_cue', inspect.getsource(ce._stage_modules_for_bundle))
+
+
+class HomophonePairKeep1210(unittest.TestCase):
+    """語の組の段の同じ読みの名詞の書き換えを、書かれた組も普通に言える時は採らない（homophone_pair_keep・2026-12-10
+    同音異義語の担当(2)）。"""
+
+    def _res(self, line, new, src, dst):
+        return {'corrected': new, 'changed': True, 'details': [[src, dst, '語の組']], 'odd_spans': [], 'odd_reasons': []}
+
+    def test_judge(self):
+        import homophone_pair_keep as H
+        self.assertEqual(H.judge('硬貨', 'が', 'ある', '効果'), 'keep')     # お金・小銭 と同じ分類項目
+        self.assertEqual(H.judge('抗議', 'を', '受ける', '講義'), 'keep')   # を受ける は多くの名詞を取り、中項目で重なる
+        self.assertEqual(H.judge('紙', 'を', '染める', '髪'), 'purple')     # を染める と組む名詞が例文に少ない
+        self.assertIsNone(H.judge('髪', 'に', '書く', '紙'))               # 髪 は に書く の名詞のどれとも重ならない
+        self.assertIsNone(H.judge('栄華', 'を', '見る', '映画'))           # ふだんの語でない（例文に0回）
+
+    def test_keep(self):
+        import homophone_pair_keep as H
+        r = H.keep('財布に硬貨がある。', self._res('財布に硬貨がある。', '財布に効果がある。', '硬貨', '効果'))
+        self.assertEqual(r['corrected'], '財布に硬貨がある。')
+        self.assertEqual(r['details'], [])
+        r = H.keep('紙を染める。', self._res('紙を染める。', '髪を染める。', '紙', '髪'))
+        self.assertEqual(r['corrected'], '紙を染める。')
+        self.assertEqual([tuple(x[:2]) for x in r['odd_spans']], [(0, 1)])
+        r0 = self._res('髪に書く。', '紙に書く。', '髪', '紙')
+        self.assertIs(H.keep('髪に書く。', r0), r0)
+
+    def test_rare_both(self):
+        # 書かれた名詞も直し先もまれ（前文 0回・全文 3回）なら、同じ分類項目の仲間が組む時だけ戻す。1字違いの語でも details を消す
+        import homophone_pair_keep as H
+        self.assertEqual(H.judge('前文', 'を', '読む', '全文'), 'keep')
+        r = H.keep('前文を読む。', self._res('前文を読む。', '全文を読む。', '前文', '全文'))
+        self.assertEqual(r['corrected'], '前文を読む。')
+        self.assertEqual(r['details'], [])
+        with mock.patch.dict(os.environ, {'CN_HOMOPHONE_PAIR_KEEP_RARE_BOTH': '0'}):
+            self.assertIsNone(H.judge('前文', 'を', '読む', '全文'))
+
+    def test_switch_off(self):
+        import homophone_pair_keep as H
+        r0 = self._res('財布に硬貨がある。', '財布に効果がある。', '硬貨', '効果')
+        with mock.patch.dict(os.environ, {'CN_HOMOPHONE_PAIR_KEEP': '0'}):
+            self.assertIs(H.keep('財布に硬貨がある。', r0), r0)
+
+    def test_stage_listed(self):
+        import inspect
+        import correction_entry as ce
+        self.assertIn('homophone_pair_keep', [n for n, _ in ce.STAGES])
+        self.assertIn('import homophone_pair_keep', inspect.getsource(ce._stage_modules_for_bundle))
+
+
+class ShiftRareStrip1210(unittest.TestCase):
+    """手の位置のずれの戻しで珍しい語を置かない・仮の前の語とつないだ形の境目をまたぐ紫で行頭の紫を外さない
+    （odd_respell._shift_rare_word・correction_entry._strip_prefix・2026-12-10 かな担当）"""
+
+    def test_shift_rare_word(self):
+        import odd_respell as O
+        self.assertTrue(O._shift_rare_word('でばーた', 'で馳せへた'))
+        self.assertFalse(O._shift_rare_word('でばーた', 'デパート'))
+        # 替えた所が内容の語1つなら珍しくても止めない
+        self.assertFalse(O._shift_rare_word('設定に弾ぢった', '設定に手間取って'))
+        with mock.patch.dict(os.environ, {'CN_SHIFT_RARE_WORD': '0'}):
+            self.assertFalse(O._shift_rare_word('でばーた', 'で馳せへた'))
+
+    def test_strip_prefix_purple_cross(self):
+        import correction_entry as ce
+        whole = {'corrected': 'それでばーたの', 'odd_spans': [(0, 7)], 'odd_reasons': [(0, 7, 'x')]}
+        self.assertIsNone(ce._strip_prefix(whole, 'それ', 'でばーたの'))
+        inside = {'corrected': 'それでばーたの', 'odd_spans': [(2, 7)]}
+        self.assertEqual(ce._strip_prefix(inside, 'それ', 'でばーたの')['odd_spans'], [(0, 5)])
+        with mock.patch.dict(os.environ, {'CN_STRIP_PREFIX_PURPLE_CROSS': '0'}):
+            self.assertEqual(ce._strip_prefix(whole, 'それ', 'でばーたの')['odd_spans'], [])
+
+
+class MarkMove1210(unittest.TestCase):
+    """濁点を隣の字へ打ち違えた形（て゛か → てか゛）を紫の所の読みで戻す（mark_swap_face.plan_move・2026-12-10 かな担当）"""
+
+    def test_move_candidates(self):
+        import mark_swap_face as M
+        self.assertIn('よんでから', M.move_candidates('よんてがら'))
+        self.assertEqual(M.move_candidates('よんてから'), {})
+
+    def test_switch(self):
+        import mark_swap_face as M
+        with mock.patch.dict(os.environ, {'CN_MARK_MOVE': '0'}):
+            self.assertIsNone(M.plan_move('説明書を読ん手柄組み立てる', [(6, 7)]))
+
+
+class MarkMoveTrim1210(unittest.TestCase):
+    """濁点を移した後の読みで語の境目が無い所の語は表記のまま残さない（かずこ｜し → がすこし、2026-12-10 かな担当）"""
+
+    def test_kana_content_skips_adverb(self):
+        import mark_swap_face as M
+        self.assertFalse(M._kana_content('料金がすこし上がる', 5, 9))
+        self.assertTrue(M._kana_content('手紙がとどいた', 2, 7))
+
+
+class GlossWordKeep1210(unittest.TestCase):
+    """正しい文の紫の担当(2) 12-10: 括弧で説明した英字の語・見出し語を書き換えない（gloss_word_keep）。"""
+
+    def test_paren_gloss(self):
+        import gloss_word_keep as G
+        line = 'JSL（第二言語としての日本語）教育'
+        r = {'corrected': 'JAL（第二言語としての日本語）教育', 'changed': True, 'spans': [[1, 2]],
+             'original_spans': [[1, 2]], 'details': [['JSL', 'JAL', 'x']], 'odd_spans': [], 'odd_reasons': []}
+        self.assertEqual(G.keep(line, dict(r))['corrected'], line)
+        line2 = '・symspellpy（mammothb）　MIT License'
+        self.assertEqual(G.keep(line2, {'corrected': '・symspellpy（mammoth）　MIT License'})['corrected'], line2)
+        # 括弧の無い英字の語はそのまま直す
+        self.assertEqual(G.keep('my grass birghter than', {'corrected': 'my grass brighter than'})['corrected'],
+                         'my grass brighter than')
+        with _Env(CN_GLOSS_WORD_KEEP='0'):
+            self.assertEqual(G.keep(line, dict(r))['corrected'], r['corrected'])
+
+    def test_headword(self):
+        import gloss_word_keep as G
+        line = '- やばたん — 危たんとは普通書かないので弱い'
+        self.assertEqual(G.keep(line, {'corrected': '- おじたか — 危たんとは普通書かないので弱い'})['corrected'], line)
+        # かなを同じ読みの漢字にする直しは残す
+        self.assertEqual(G.keep('- ねてない — 寝てない', {'corrected': '- 寝てない — 寝てない'})['corrected'],
+                         '- 寝てない — 寝てない')
+        with _Env(CN_GLOSS_HEADWORD='0'):
+            self.assertEqual(G.keep(line, {'corrected': '- おじたか — 危たん'})['corrected'], '- おじたか — 危たん')
+
+    def test_stage(self):
+        import correction_entry as ce, inspect
+        self.assertIn('gloss_word_keep', [n for n, _ in ce.STAGES])
+        self.assertIn('import gloss_word_keep', inspect.getsource(ce._stage_modules_for_bundle))
+
+
+class RomajiRoll20261210(unittest.TestCase):
+    """ローマ字の巻き込み（余分な1打）の担当（2026-12-10）の作った例。"""
+
+    def test_roll_letter_first(self):
+        # 浮いた英字1字を消しただけの形が一番軽ければ、MARGIN の内に並ぶ別の語（駅前上で）より先に採る
+        import odd_respell as O
+        cur = '駅前ｗで待つ'
+        seen = O._Seen({'駅前で待つ': (10000, True), '駅前上で待つ': (11000, True)})
+        self.assertEqual(O._roll_letter_first(cur, seen), ('駅前で待つ', 10000))
+        # 一番が紫の残る形・英字を読みに組み込んだ形なら決めない
+        self.assertIsNone(O._roll_letter_first(cur, O._Seen({'駅前で待つ': (10000, False)})))
+        self.assertIsNone(O._roll_letter_first(cur, O._Seen({'駅前上で待つ': (9000, True), '駅前で待つ': (10000, True)})))
+        with _Env(CN_ROMAJI_ROLL_LETTER_FIRST='0'):
+            self.assertIsNone(O._roll_letter_first(cur, seen))
+
+    def test_roll_keeps_face(self):
+        # 消すだけの形なら、紫の所に残る漢字（散歩）は崩れた変換の残りと見ない
+        import odd_respell as O
+        self.assertTrue(O._romaji_fix_ok('散歩ｊは', '散歩は', [(0, 3, True)], True))
+        self.assertFalse(O._romaji_fix_ok('散歩ｊは', '散歩は', [(0, 3, True)]))
+
+    def test_romaji_suffix_placed(self):
+        # 2字以上の漢字の名詞の後ろに残った接尾の読み（今週ちゅうに）に字を置いた形を並べる（置いた形のどれより軽い時だけ。
+        # 字を置く所は noun_suffix._places の決まりのまま）
+        import odd_respell as O
+        import noun_suffix
+        cur = '今週ｔｙ通に企画書を提出します'
+        placed = [(22378, '今週っちゅうに企画書を提出します', 'っちゅう'), (41737, '今週ちゅうに企画書を提出します', 'ちゅう')]
+        with mock.patch.object(noun_suffix, '_places', lambda t, s, d: [(2, 5, '中')] if t.startswith('今週ちゅう') else []):
+            got = O._romaji_suffix_placed(cur, placed, None, None, {})
+            self.assertEqual([t for _c, t, _r in got], ['今週中に企画書を提出します'])
+            # 前の名詞が漢字1字なら置かない
+            one = [(30000, '金ごうを直した', 'ごう')]
+            with mock.patch.object(noun_suffix, '_places', lambda t, s, d: [(1, 3, '号')]):
+                self.assertEqual(O._romaji_suffix_placed('金g句を直した', one, None, None, {}), [])
+            with _Env(CN_ROMAJI_NOUN_SUFFIX='0'):
+                self.assertEqual(O._romaji_suffix_placed(cur, placed, None, None, {}), [])
+
+    def test_letter_vowel_roll_near(self):
+        # 英字が前後の打鍵の隣のキーで、抜いた形のほうが軽いなら抜いたまま（母音を足す形と並んでも紫にしない）
+        import correction_entry as ce
+        line = '犬の散歩は夫hの担当です'
+        res = {'corrected': line}
+        out = {'corrected': '犬の散歩は夫の担当です', 'details': [['h', '', '紫の所の打ち違い']]}
+        self.assertEqual(ce._letter_vowel_choice(line, res, out)['corrected'], '犬の散歩は夫の担当です')
+        with _Env(CN_LETTER_VOWEL_ROLL_NEAR='0'):
+            self.assertIs(ce._letter_vowel_choice(line, res, out), res)
+
+    def test_romaji_small_kana_units(self):
+        # IME が小さいかなで残した打鍵（ふぁ・ぁ）も打鍵に戻す: しましtふぁ の f の巻き込みを抜くと しました
+        import odd_respell as O
+        self.assertIn('しました', O._romaji_key_repairs('しましtふぁ'))
+        self.assertIn('かった', O._romaji_key_repairs('kぁった'))
+        # 前の字と組む小さいかな（しゃ）は今までどおり
+        self.assertEqual(O._romaji_units('しゃ'), [('sha', 'sya')])
+        with _Env(CN_ROMAJI_SMALL_KANA='0'):
+            self.assertEqual(O._romaji_key_repairs('しましtふぁ'), [])
+
+    def test_dropped_vowel_token_read(self):
+        # 漢字の語の端は語の読みでキーを見る（講演bで: こうえん の n は b の隣 → 巻き込みの1打で、消す直しは止めない）
+        import correction_entry as ce
+        line = '講演bで話す'
+        out = {'corrected': '講演で話す'}
+        self.assertFalse(ce._dropped_vowel_letter(line, {'corrected': line}, out, 'romaji'))
+        with _Env(CN_DROPPED_VOWEL_TOKEN_READ='0'):
+            self.assertTrue(ce._dropped_vowel_letter(line, {'corrected': line}, out, 'romaji'))
+
+    def test_keep_typed_verb(self):
+        # 打った漢字の用言（履い）を同じ読みの平仮名にしただけの形は採らない（うに「打った漢字をかなに戻さない」）
+        import odd_respell as o
+        cur = '新しい靴を履いｔふぇさんぽした'
+        self.assertTrue(o._typed_verb_to_kana(cur, '新しい靴をはいって散歩した'))
+        self.assertFalse(o._typed_verb_to_kana(cur, '新しい靴を履いて散歩した'))
+        # すぐ前が英字の用言（まｑ止めた の 止め）は巻き込みで切れ目がずれた語なので、かなの直し（まとめた）は止めない
+        self.assertFalse(o._typed_verb_to_kana('作業の手順を一覧にまｑ止めた', '作業の手順を一覧にまとめた'))
+
+
+    def test_dangling_letter_next(self):
+        # 後ろに英字の残る音便形（近づいｔへいる）には て を足さない（英字が抜けた音の打ち残し）
+        import dangling_verb
+        line = '会計の締め切りが近づいｔへいる'
+        r = {'corrected': line}
+        self.assertEqual(dangling_verb.repair_line(line, r)['corrected'], line)
+        with _Env(CN_DANGLING_LETTER_NEXT='0'):
+            self.assertNotEqual(dangling_verb.repair_line(line, r).get('corrected'), line)
+
+    def test_keep_face_outside(self):
+        # 同じ読みで並ぶ形は、紫の所の外の打った字（近づい）を替えない形を採る
+        import odd_respell as o
+        cur = '会計の締め切りが近づいｔへいる'
+        seen = o._Seen({'会計の締め切りが近づいている': (7041, True), '会計の締め切りが近付いている': (7041, True)})
+        self.assertEqual(set(o._keep_face_outside(cur, seen, 11, 12)), {'会計の締め切りが近づいている'})
+
+
+    def test_roll_reading_kept(self):
+        # 英字1打を抜いた読みのままの形（履いｙ手 → 履いて）が一番と狭い幅で並ぶなら、読みを替えた形（入手）より採る
+        import odd_respell as o
+        cur = '新しい靴を履いｙ手散歩した'
+        ranked = [('新しい靴を入手散歩した', (17025, True)), ('新しい靴を履いて散歩した', (17096, True))]
+        self.assertEqual(o._roll_reading_kept(cur, ranked), ('新しい靴を履いて散歩した', 17096))
+        # 幅を超えて重いなら採らない
+        far = [('新しい靴を入手散歩した', (17025, True)), ('新しい靴を履いて散歩した', (17025 + o.ROLL_READ_MARGIN, True))]
+        self.assertIsNone(o._roll_reading_kept(cur, far))
+        with _Env(CN_ROMAJI_ROLL_READ_KEEP='0'):
+            seen = o._Seen(dict(ranked))
+            self.assertIsNone(o._roll_letter_first(cur, seen))
+
+    def test_roll_next_kanas(self):
+        # 英字のすぐ後ろのかなの頭の子音を巻き込みの1打と見る（ｔら → た、ｋぁ → か）。隣でないキーは見ない
+        import odd_respell as o
+        self.assertIn('た', o._roll_next_kanas('ｔ', 'ら'))
+        self.assertIn('か', o._roll_next_kanas('ｋ', 'ぁ'))
+        self.assertEqual(o._roll_next_kanas('ｔ', 'ま'), [])
+
+
+    def test_frame_letter_drop_after_particle(self):
+        # を・に のすぐ後ろに浮いた英字を消しただけ（縄跳びをｗした → 縄跳びをした）は、組の守りで戻さない
+        import correction_entry as ce
+        self.assertTrue(ce._frame_letter_between_kana('子供と講演で縄跳びをｗした', 10, 11))
+        # 名詞の側（借りたhのを の h）や、漢字に接する英字（へのh根深を）は今までどおり見る
+        self.assertFalse(ce._frame_letter_between_kana('借りたhのを返しに行く', 3, 4))
+        self.assertFalse(ce._frame_letter_between_kana('取引先へのh根深を', 5, 6))
+
+
+    def test_frame_letter_in_noun(self):
+        # 漢字の語の中の英字を消して普段の語になる（担当h者 → 担当者）なら、組の守りで戻さない
+        import correction_entry as ce
+        import morphology
+        line, done = '来月から新しい担当h者に変わります', '来月から新しい担当者に変わります'
+        toks = list(morphology.tokenize(done))
+        self.assertTrue(ce._frame_letter_in_noun(line, 9, 10, toks, 9))
+        line2, done2 = '取引先へのh根深を送りました', '取引先への根深を送りました'
+        self.assertFalse(ce._frame_letter_in_noun(line2, 5, 6, list(morphology.tokenize(done2)), 5))
+
+    def test_letter_near_token_read(self):
+        # 英字の隣のキーは、英字を抜いた行の語の読みでも見る（今週ｆ中 の 中 は ちゅう: f は c・t の隣）
+        import correction_entry as ce
+        self.assertTrue(ce._letter_near_strokes('今週f中に企画書を提出します', 2))
+        with _Env(CN_LETTER_NEAR_TOKEN_READ='0'):
+            self.assertFalse(ce._letter_near_strokes('今週f中に企画書を提出します', 2))
+        # 読み直しで稀な漢語（不忠）を入れた形
+        self.assertTrue(ce._reread_rare_word('今週中に企画書を提出します', '今週不忠に企画書を提出します'))
+
+    def test_roll_read_next_kanji(self):
+        # 英字の後ろの1字の漢字の1音の読み（路 = ろ）でも巻き込みを見る（でg路 → でご）
+        import odd_respell as o
+        cur = '先日の件でg路連絡しました'
+        ranked = [('先日の件でご連絡しました', (13235, True)), ('先日のけんでんみち連絡しました', (13684, True))]
+        flag = o._NGRAM_PICKED[0]
+        self.assertEqual(o._roll_reading_kept(cur, ranked), ('先日の件でご連絡しました', 13235))
+        with _Env(CN_ROMAJI_ROLL_READ_NEXT_KANJI='0'):
+            self.assertIsNone(o._roll_reading_kept(cur, ranked))
+        o._NGRAM_PICKED[0] = flag
+
+
+    def test_keep_face_outside_kanji_kana(self):
+        # 外の字を残す形が打った漢字をかなにする形（出かけ塔 → 出かけよう）だけなら、外の字を替えた形（出掛けよう）を外さない
+        import odd_respell as o
+        cur = '天気がいいので散歩に出かけ塔'
+        seen = o._Seen({'天気がいいので散歩に出かけよう': (12029, True), '天気がいいので散歩に出掛けよう': (12125, True)})
+        self.assertEqual(len(o._keep_face_outside(cur, seen, 13, 14)), 2)
+
+    def test_vowel_added_onkun(self):
+        # 読みの表に無い漢字（逓）は音訓の読みで打鍵を数える（r逓増この → 冷蔵庫の は打鍵を増やしていない）
+        import correction_entry as ce
+        self.assertFalse(ce._vowel_added('r逓増この牛乳が切れていた', '冷蔵庫の牛乳が切れていた', 0, 'r'))
+
+
+    def test_rare_new_noun_typed_kept(self):
+        # 前の英字を消しただけで打ったまま残る名詞（締め切り）は「直しで出た稀な語」と見ない
+        import odd_respell as o
+        self.assertFalse(o._rare_new_noun('会計のｄ締め切りが近づいている', '会計の締め切りが近づいている'))
+        with _Env(CN_RARE_NEW_TYPED='0'):
+            self.assertTrue(o._rare_new_noun('会計のｄ締め切りが近づいている', '会計の締め切りが近づいている'))
+
+
+    def test_roll_gain_share(self):
+        # 英字1字を消すだけの形は、行が軽くなる幅の決まりを緩める（履いてｗ散歩 → 履いて散歩）
+        import odd_respell as o
+        self.assertEqual(o._roll_gain_share('新しい靴を履いてｗ散歩した', '新しい靴を履いて散歩した'), o.ROLL_GAIN_SHARE)
+        self.assertEqual(o._roll_gain_share('新しい靴を履いてｗ散歩した', '新しい靴を履いて産歩した'), 1.0)
+        with _Env(CN_ROMAJI_ROLL_GAIN='0'):
+            self.assertEqual(o._roll_gain_share('新しい靴を履いてｗ散歩した', '新しい靴を履いて散歩した'), 1.0)
+
+
+class ClosedKanaInner1210(unittest.TestCase):
+    """正しい文の紫の担当(2) 12-10: ひらがなの連体詞の途中の1字の「品詞として識別できない」紫を外す。"""
+
+    def test_inner(self):
+        import correction_entry as ce
+        why = '品詞として識別できない（かなの並びに説明が付かない）'
+        line = 'なぜ私はあんなことをしたのか。'
+        r = {'corrected': line, 'odd_spans': [(6, 7)], 'odd_reasons': [(6, 7, why)]}
+        self.assertEqual(ce._closed_kana_run_ok(line, dict(r))['odd_spans'], [])
+        with _Env(CN_CLOSED_KANA_INNER='0'):
+            self.assertEqual(ce._closed_kana_run_ok(line, dict(r))['odd_spans'], [(6, 7)])
+        # 名詞（開いた種類の語）の途中の紫はそのまま
+        line2 = '大きなかばんがある'
+        r2 = {'corrected': line2, 'odd_spans': [(4, 5)], 'odd_reasons': [(4, 5, why)]}
+        self.assertEqual(ce._closed_kana_run_ok(line2, dict(r2))['odd_spans'], [(4, 5)])
+
+
+class ShiftWideGrow1210(unittest.TestCase):
+    """手の位置ずれの説明で、替わった所が読みの記録の区切りの途中で切れる時は前後の同じ字を足して見る
+    （correction_entry._shift_wide_explains・2026-12-10 かな担当）"""
+
+    def test_grow_to_clause(self):
+        import correction_entry as ce
+        rec = {'世擦りて': ['よすりて']}
+        with mock.patch('kanji_guess.ime_readings_for', lambda s: rec.get(s, [])):
+            self.assertTrue(ce._shift_wide_explains('のを世擦りてた', 'のを忘れてた'))
+            with mock.patch.dict(os.environ, {'CN_FAR_SHIFT_WIDE_GROW': '0'}):
+                self.assertFalse(ce._shift_wide_explains('のを世擦りてた', 'のを忘れてた'))
+
+
+
+class EdgeInsertUndo1210(unittest.TestCase):
+    """戻す直しの元の語の端に足した字も一緒に戻す（dict_word_keep CN_DICT_WORD_KEEP_EDGE_INSERT）。"""
+
+    def test_edge_insert_undone(self):
+        import dict_word_keep as K
+        line = '国家危機を論じる。'
+        res = {'original': line, 'corrected': '国家機器を論じる。', 'changed': True,
+               'details': [['国家危機', '国家機器', '意味の分類']], 'spans': [], 'original_spans': []}
+        got = K.keep(line, res)
+        self.assertNotIn('危機器', got.get('corrected'))
+        with mock.patch.dict(os.environ, {'CN_DICT_WORD_KEEP_EDGE_INSERT': '0', 'CN_DICT_WORD_KEEP_THIN_MERGE': '0'}):
+            self.assertNotEqual(K.keep(line, dict(res)).get('corrected'), line)
+
+class Seikaku2Batch03_1210(unittest.TestCase):
+    """正しい文の紫の担当(2) 12-10: 代名詞＋ら・たち／よく使うかなの語の紫／推した読みの外れた直し。"""
+
+    def test_pronoun_plural(self):
+        import pos_grammar as P
+        self.assertTrue(P.explain_kana_run('かれらは'))
+        self.assertTrue(P.explain_kana_run('ぼくらは'))
+        with _Env(CN_POS_PRONOUN_PLURAL='0'):
+            self.assertFalse(P.explain_kana_run('かれらは'))
+
+    def test_common_kana_kept(self):
+        import correction_entry as ce
+        line, fixed = '厚焼きたまごは簡単にできる。', '厚焼きたなごは簡単にできる。'
+        self.assertTrue(ce._common_kana_kept(line, fixed, 4, 5, 4, 5))
+        with _Env(CN_EXPLAINED_COMMON_QUIET='0'):
+            self.assertFalse(ce._common_kana_kept(line, fixed, 4, 5, 4, 5))
+
+    def test_guess_reading_keep(self):
+        import guess_reading_keep as G
+        import correction_entry as ce, inspect
+        line = '予熱しておきます。'
+        r = {'corrected': '煮沸しておきます。', 'changed': True, 'spans': [[0, 2]], 'original_spans': [[0, 2]],
+             'details': [['予熱', '煮沸', 'かな入力']], 'odd_spans': [], 'odd_reasons': []}
+        out = G.keep(line, dict(r))
+        self.assertEqual(out['corrected'], line)
+        self.assertEqual([tuple(x[:2]) for x in out['odd_spans']], [(0, 2)])
+        with _Env(CN_GUESS_READING_KEEP='0'):
+            self.assertEqual(G.keep(line, dict(r))['corrected'], '煮沸しておきます。')
+        self.assertIn('guess_reading_keep', [n for n, _ in ce.STAGES])
+        self.assertIn('import guess_reading_keep', inspect.getsource(ce._stage_modules_for_bundle))
+
+class DictWordKeepOddJoins1210(unittest.TestCase):
+    """文法で来ない隣り合い（_odd_joins: 未然形＋らしい）も dict_word_keep の文法の切れ目に数える（2026-12-10 かな担当）"""
+
+    def test_odd_joins_break(self):
+        import dict_word_keep as D
+        self.assertTrue(D._breaks('駅前に打てらしいパン屋ができた', 3, 8, joins=True))
+        self.assertFalse(D._breaks('駅前に打てらしいパン屋ができた', 3, 8))
+        with mock.patch.dict(os.environ, {'CN_DICT_WORD_KEEP_ODD_JOINS': '0'}):
+            self.assertFalse(D._breaks('駅前に打てらしいパン屋ができた', 3, 8, joins=True))
+
+
+class ShiftFinalPrefix1210(unittest.TestCase):
+    """手の位置のずれの戻しには、書いた用言＋名詞の頭を守る門（native_nominal_verb_prefix）を当てない（2026-12-10 かな担当）"""
+
+    def test_prefix_gate_skipped_only_for_shift(self):
+        import odd_respell as O
+        import corrector
+        ops = [('replace', 0, 4, 0, 4)]
+        with mock.patch.object(corrector, '_check_replacement', lambda *a, **k: (None, 'native_nominal_verb_prefix')), \
+                mock.patch.object(corrector, 'make_tokenizer', lambda store: None):
+            with mock.patch.object(O, '_SHIFT_USED', [4]):
+                self.assertTrue(O._final_check_ok('燃え髪はで', 'もう少しで', ops, object(), None))
+                with mock.patch.dict(os.environ, {'CN_SHIFT_FINAL_PREFIX': '0'}):
+                    self.assertFalse(O._final_check_ok('燃え髪はで', 'もう少しで', ops, object(), None))
+            with mock.patch.object(O, '_SHIFT_USED', [0]):
+                self.assertFalse(O._final_check_ok('燃え髪はで', 'もう少しで', ops, object(), None))
+
+
+class TypedWordsAuxForm1210(unittest.TestCase):
+    """未然形の用言＋らしい（打て｜らしい）は選んで確定した語の並びと見ない（odd_respell._typed_words_guard・2026-12-10 かな担当）"""
+
+    def test_mizen_rashii_not_typed_words(self):
+        import odd_respell as O
+        line = '駅前に打てらしいパン屋'
+        res = {'corrected': line, 'odd_spans': [[3, 8]]}
+        out = {'corrected': '駅前に新しいパン屋', 'odd_spans': []}
+        self.assertIs(O._typed_words_guard(res, out, line), out)
+        # かな(2) の CN_TYPED_WORDS_MIZEN_AUX も同じ形を通すので、前のままを見る時は両方切る
+        with mock.patch.dict(os.environ, {'CN_TYPED_WORDS_AUX_FORM': '0', 'CN_TYPED_WORDS_MIZEN_AUX': '0'}):
+            self.assertIs(O._typed_words_guard(res, out, line), res)
+
+
+
+class ArrowLeftSurfaceNear1210(unittest.TestCase):
+    """矢印の左の直しが括弧を足す・同じ読みで字が右に近づく形なら戻さない（arrow_left_keep CN_ARROW_LEFT_SURFACE_NEAR）。"""
+
+    def _res(self, line, fixed):
+        return {'original': line, 'corrected': fixed, 'changed': True, 'details': [], 'spans': [], 'original_spans': []}
+
+    def test_bracket_and_same_reading(self):
+        import arrow_left_keep as A
+        line = '8ab9 ⇒ (ab)'
+        self.assertEqual(A.filter_result(line, self._res(line, '(ab) ⇒ (ab)'))['corrected'], '(ab) ⇒ (ab)')
+        line = '糸を引いて → 意図をひいて'
+        self.assertEqual(A.filter_result(line, self._res(line, '意図を引いて → 意図をひいて'))['corrected'],
+                         '意図を引いて → 意図をひいて')
+        line = '8ab9 ⇒ (ab)'
+        with mock.patch.dict(os.environ, {'CN_ARROW_LEFT_SURFACE_NEAR': '0'}):
+            self.assertEqual(A.filter_result(line, self._res(line, '(ab) ⇒ (ab)'))['corrected'], line)
+
+class Henkan1210(unittest.TestCase):
+    """IME の変換ミスの担当 12-10（henkan_01）: 例文の組で同じ読みの選び違いを見る所を広げた。作った例"""
+
+    def _p(self, line):
+        import pair_choice as P
+        return [(line[a:b], r) for a, b, r in P.propose(line)]
+
+    def test_one_char_fix(self):
+        # 漢字1字の名詞が IME の語として 〜の・格助詞の前に立つ所は、組が例文に十分在れば直す
+        self.assertEqual(self._p('液から歩いて5分ほどです。'), [('液', '駅')])
+        self.assertEqual(self._p('飴の日は家で過ごす。'), [('飴', '雨')])
+        with _Env(CN_PAIR_ONE_FIX='0'):
+            self.assertEqual(self._p('液から歩いて5分ほどです。'), [('液', None)])
+        with _Env(CN_PAIR_ONE_NO='0'):
+            self.assertEqual(self._p('飴の日は家で過ごす。'), [])
+        # 複合語の尻（経営｜陣）・正しい文は見ない
+        self.assertEqual(self._p('労働組合は経営陣と交渉している。'), [])
+        self.assertEqual(self._p('雨の日は家で過ごす。'), [])
+
+    def test_far_predicate(self):
+        # 名詞＋格助詞 と離れた述語の組（間に別の目的語）: 紫だけ
+        self.assertEqual(self._p('子供たちは公邸でサッカーをして遊んでいる。'), [('公邸', None)])
+        with _Env(CN_PAIR_FAR_PRED='0'):
+            self.assertEqual(self._p('子供たちは公邸でサッカーをして遊んでいる。'), [])
+        self.assertEqual(self._p('子供たちは校庭でサッカーをして遊んでいる。'), [])
+        with _Env(CN_PAIR_ZERO_PURPLE='0'):
+            self.assertEqual(self._p('子供たちは公邸でサッカーをして遊んでいる。'), [])
+
+    def test_expected_count(self):
+        # 身近な語どうしの選び違い: 元の名詞が候補と同じ割合なら例文に何回も出るはずの組に一度も出ない（石を伝える）
+        self.assertEqual(self._p('退職の石を上司に伝えました。'), [('石', None)])
+        with _Env(CN_PAIR_EXPECT='0'):
+            self.assertEqual(self._p('退職の石を上司に伝えました。'), [])
+        # 取る語の広い組（に行く・の彼女）は証にしない
+        self.assertEqual(self._p('週末は家族で講演に行きました。'), [])
+        self.assertEqual(self._p('彼女の講義は私には難しすぎる。'), [])
+
+    def test_adverb_gap(self):
+        # 名詞＋が と述語の間の副詞・形容動詞＋に
+        self.assertEqual(self._p('庭の花がきれいに割きました。'), [('割き', '咲き')])
+        with _Env(CN_PAIR_PRED_ADVERB='0'):
+            self.assertEqual(self._p('庭の花がきれいに割きました。'), [])
+        self.assertEqual(self._p('庭の花がきれいに咲きました。'), [])
+
+    def test_fix_clears_odd(self):
+        # 語の組で直した語に前の段が付けた紫は外す（残すと後ろの段が直した語を読み直す）
+        import pair_choice as P
+        line = 'この道をまっすぐ行くと易に着きます。'
+        r = P.repair_line(line, {'corrected': line, 'odd_spans': [(11, 12)], 'odd_reasons': [(11, 12, 'x')]})
+        self.assertEqual((r['corrected'], r['odd_spans']), ('この道をまっすぐ行くと駅に着きます。', []))
+        with _Env(CN_PAIR_FIX_CLEARS_ODD='0'):
+            r = P.repair_line(line, {'corrected': line, 'odd_spans': [(11, 12)], 'odd_reasons': [(11, 12, 'x')]})
+            self.assertEqual(r['odd_spans'], [(11, 12)])
+
+    def test_same_reading_any(self):
+        # 述語の読みのどれかが同じ（逝く も いく）なら同じ読みの選び違い
+        import dict_word_keep as K
+        self.assertTrue(K._same_reading('逝き', '行き'))
+        self.assertFalse(K._same_reading('割き', '書き'))
+        with _Env(CN_DICT_WORD_KEEP_SAME_READING_ANY='0'):
+            self.assertFalse(K._same_reading('逝き', '行き'))
+
+
+
+class KeyslipSameReadFace1210(unittest.TestCase):
+    """1キーの戻しが、読みの変わらない所の打った漢字の語まで同じ読みの別の字に替える形は決めない
+    （keyslip_window._same_read_face_swap、CN_KSW_SAME_READ_FACE）。"""
+
+    def test_same_read_face(self):
+        import keyslip_window as K
+        line = '昭和例'
+        toks = list(tokenize(line))
+        info = (0, 0, False, 'しょうわれい', 'しょうわせい')
+        self.assertTrue(K._same_read_face_swap(toks, 0, 3, '唱和性', info))
+        self.assertFalse(K._same_read_face_swap(toks, 0, 3, '昭和性', info))
+        with mock.patch.dict(os.environ, {'CN_KSW_SAME_READ_FACE': '0'}):
+            self.assertFalse(K._same_read_face_swap(toks, 0, 3, '唱和性', info))
+
+
+class KeyslipHeadSuffix1210(unittest.TestCase):
+    """漢字2字以上の名詞＋接尾の名詞の並びは1キーの戻しで丸ごと替えない（keyslip_window._head_suffix_compound）。"""
+
+    def test_head_suffix(self):
+        import keyslip_window as K
+        self.assertTrue(K._head_suffix_compound('伝統性が高い。', 0, 3))
+        self.assertFalse(K._head_suffix_compound('伝統が高い。', 0, 2))
+        with mock.patch.dict(os.environ, {'CN_KEYSLIP_HEAD_SUFFIX': '0'}):
+            self.assertFalse(K._head_suffix_compound('伝統性が高い。', 0, 3))
+
+class Henkan1210b(unittest.TestCase):
+    """IME の変換ミスの担当 12-10（henkan_02）: 区切り違いの変換を打った読みの1語に戻す段 ime_split_join。
+    行は本物の IME で区切って変換した例（ime_mistake_20261106）と Tatoeba の正しい文。words は (表記の始め, 終わり,
+    読みの始め, 終わり)"""
+
+    def _p(self, face, typed, words):
+        import kanji_guess
+        import ime_split_join as S
+        mp = {}
+        for x in range(len(words)):
+            for y in range(x, len(words)):
+                mp.setdefault(face[words[x][0]:words[y][1]], []).append(typed[words[x][2]:words[y][3]])
+        old = kanji_guess._IME_READINGS_PROVIDER
+        kanji_guess._IME_READINGS_PROVIDER = lambda s, mp=mp: mp.get(s, [])
+        try:
+            return [(face[a:b], f) for a, b, f in S.propose(face)]
+        finally:
+            kanji_guess._IME_READINGS_PROVIDER = old
+
+    TOSHO = ('図書かンの本の返却日が近い。', 'としょかんのほんのへんきゃくびがちかい。',
+             [[0, 2, 0, 3], [2, 3, 3, 4], [3, 4, 4, 5], [4, 5, 5, 6], [5, 6, 6, 8], [6, 7, 8, 9], [7, 9, 9, 14],
+              [9, 10, 14, 15], [10, 11, 15, 16], [11, 12, 16, 18], [12, 13, 18, 19], [13, 14, 19, 20]])
+
+    def test_join(self):
+        self.assertEqual(self._p(*self.TOSHO), [('図書かン', '図書館')])
+        self.assertEqual(self._p('犬の差ン歩は毎朝の日課です。', 'いぬのさんぽはまいあさのにっかです。',
+                                 [[0, 1, 0, 2], [1, 2, 2, 3], [2, 3, 3, 4], [3, 4, 4, 5], [4, 5, 5, 6], [5, 6, 6, 7],
+                                  [6, 8, 7, 11], [8, 9, 11, 12], [9, 11, 12, 15], [11, 13, 15, 17], [13, 14, 17, 18]]),
+                         [('差ン歩', '散歩')])
+        with _Env(CN_IME_SPLIT_JOIN='0'):
+            self.assertEqual(self._p(*self.TOSHO), [])
+
+    def test_garbled_unit(self):
+        # 語でない崩れた単位（奈前）は、同じ所でも打った読みの語にする。接頭の お はかなのまま
+        self.assertEqual(self._p('当日は受付でお奈前をお伝えください。', 'とうじつはうけつけでおなまえをおつたえください。',
+                                 [[0, 2, 0, 4], [2, 3, 4, 5], [3, 5, 5, 9], [5, 6, 9, 10], [6, 7, 10, 11], [7, 8, 11, 12],
+                                  [8, 9, 12, 14], [9, 10, 14, 15], [10, 13, 15, 19], [13, 16, 19, 22], [16, 17, 22, 23],
+                                  [17, 18, 23, 24]]),
+                         [('お奈前', 'お名前')])
+
+    def test_clean_kept(self):
+        # 助詞の単位を身近な1字の漢字とつながない（に気 → 二期）、かなで打った自立の語を漢字にしない（とび上がった）
+        self.assertEqual(self._p('言葉に気をつけなさいと彼は私に言った。', 'ことばにきをつけなさいとかれはわたしにいった。',
+                                 [[0, 2, 0, 3], [2, 3, 3, 4], [3, 4, 4, 5], [4, 5, 5, 6], [5, 7, 6, 8], [7, 10, 8, 11],
+                                  [10, 11, 11, 12], [11, 12, 12, 14], [12, 13, 14, 15], [13, 14, 15, 18], [14, 15, 18, 19],
+                                  [15, 17, 19, 21], [17, 18, 21, 22], [18, 19, 22, 23]]), [])
+        self.assertEqual(self._p('大きな騒音で彼はとび上がった。', 'おおきなそうおんでかれはとびあがった。',
+                                 [[0, 3, 0, 4], [3, 5, 4, 8], [5, 6, 8, 9], [6, 7, 9, 11], [7, 8, 11, 12], [8, 10, 12, 14],
+                                  [10, 13, 14, 17], [13, 14, 17, 18], [14, 15, 18, 19]]), [])
+
+    def test_leftovers(self):
+        # 直した所の外に片仮名の切れ端（みまス・調べテイル）が残る行は直さない。外来語（の＋ボタン）・正しい漢字の語は切れ端でない
+        import ime_split_join as S
+        self.assertTrue(S._leftovers('底あンの趣旨をもう一度整理してみまス。', [(0, 3, '提案')]))
+        self.assertTrue(S._leftovers('画面の表示が崩れる原因を詩ラべテイル。', [(12, 15, '調べ')]))
+        self.assertEqual(S._leftovers('ボタンのい血を左に寄せた。', [(4, 6, '位置')]), [])
+        self.assertEqual(S._leftovers('机能絵を片付けなさい。', [(1, 3, 'の上')]), [])
+
+
+class Henkan1210c(unittest.TestCase):
+    """IME の変換ミスの担当 12-10（henkan_03）: 複合語の中の1字の選び違い compound_kanji_swap。作った例と正しい文"""
+
+    def _p(self, line):
+        import compound_kanji_swap as C
+        return [(line[a:b], f) for a, b, f in C.propose(line)]
+
+    def test_swap(self):
+        self.assertEqual(self._p('見積署の金額を修正しました'), [('見積署', '見積書')])
+        self.assertEqual(self._p('来月から新しい担当社に変わります'), [('担当社', '担当者')])
+        self.assertEqual(self._p('奉告書は簡潔に書いてください。'), [('奉告書', '報告書')])
+        with _Env(CN_COMPOUND_KANJI_SWAP='0'):
+            self.assertEqual(self._p('見積署の金額を修正しました'), [])
+
+    def test_clean_kept(self):
+        # 副詞・サ変になる接尾（上・化）、助数詞（行目）、読みの違う字（側 がわ）は見ない
+        for line in ('文法上の誤りを犯した。', '1行目を見る', '開発側の対応として、', '名詞化の規則', '限定詞（冠詞、所有詞）'):
+            self.assertEqual(self._p(line), [], line)
+
+
+class DictWordKeepOddJoins1210(unittest.TestCase):
+    """文法で来ない隣り合い（_odd_joins: 未然形＋らしい）も dict_word_keep の文法の切れ目に数える（2026-12-10 かな担当）"""
+
+    def test_odd_joins_break(self):
+        import dict_word_keep as D
+        self.assertTrue(D._breaks('駅前に打てらしいパン屋ができた', 3, 8, joins=True))
+        self.assertFalse(D._breaks('駅前に打てらしいパン屋ができた', 3, 8))
+        with mock.patch.dict(os.environ, {'CN_DICT_WORD_KEEP_ODD_JOINS': '0'}):
+            self.assertFalse(D._breaks('駅前に打てらしいパン屋ができた', 3, 8, joins=True))
+
+
+class ShiftFinalPrefix1210(unittest.TestCase):
+    """手の位置のずれの戻しには、書いた用言＋名詞の頭を守る門（native_nominal_verb_prefix）を当てない（2026-12-10 かな担当）"""
+
+    def test_prefix_gate_skipped_only_for_shift(self):
+        import odd_respell as O
+        import corrector
+        ops = [('replace', 0, 4, 0, 4)]
+        with mock.patch.object(corrector, '_check_replacement', lambda *a, **k: (None, 'native_nominal_verb_prefix')), \
+                mock.patch.object(corrector, 'make_tokenizer', lambda store: None):
+            with mock.patch.object(O, '_SHIFT_USED', [4]):
+                self.assertTrue(O._final_check_ok('燃え髪はで', 'もう少しで', ops, object(), None))
+                with mock.patch.dict(os.environ, {'CN_SHIFT_FINAL_PREFIX': '0'}):
+                    self.assertFalse(O._final_check_ok('燃え髪はで', 'もう少しで', ops, object(), None))
+            with mock.patch.object(O, '_SHIFT_USED', [0]):
+                self.assertFalse(O._final_check_ok('燃え髪はで', 'もう少しで', ops, object(), None))
+
+
+class TypedWordsAuxForm1210(unittest.TestCase):
+    """未然形の用言＋らしい（打て｜らしい）は選んで確定した語の並びと見ない（odd_respell._typed_words_guard・2026-12-10 かな担当）"""
+
+    def test_mizen_rashii_not_typed_words(self):
+        import odd_respell as O
+        line = '駅前に打てらしいパン屋'
+        res = {'corrected': line, 'odd_spans': [[3, 8]]}
+        out = {'corrected': '駅前に新しいパン屋', 'odd_spans': []}
+        self.assertIs(O._typed_words_guard(res, out, line), out)
+        with mock.patch.dict(os.environ, {'CN_TYPED_WORDS_AUX_FORM': '0', 'CN_TYPED_WORDS_MIZEN_AUX': '0'}):
+            self.assertIs(O._typed_words_guard(res, out, line), res)
+
+
+class BareStem1210(unittest.TestCase):
+    """漢字の語幹だけで単独に出ない形（長｜測 の 測: 動詞の体言接続特殊）は、選んで確定した語・辞書の語の並びと見ない
+    （odd_respell._typed_words_guard・dict_word_keep.bare_stem・2026-12-10 かな担当）"""
+
+    def test_bare_stem(self):
+        import dict_word_keep as D
+        from morphology import tokenize
+        def stems(s):
+            tk = list(tokenize(s))
+            return [t.surface for i, t in enumerate(tk) if D.bare_stem(t, tk[i + 1] if i + 1 < len(tk) else None)]
+        self.assertEqual(stems('昨日は長測まで起きていた'), ['測'])
+        self.assertEqual(stems('長そうな話'), [])
+        self.assertEqual(stems('長さを測る'), [])
+
+    def test_typed_words_guard(self):
+        import odd_respell as O
+        line = '昨日は長測まで起きていた'
+        res = {'corrected': line, 'odd_spans': [[3, 5]]}
+        out = {'corrected': '昨日は遅くまで起きていた', 'odd_spans': []}
+        self.assertIs(O._typed_words_guard(res, out, line), out)
+
+
+class Seikaku2Batch04_1210(unittest.TestCase):
+    """正しい文の紫の担当(2) 12-10: 名詞＋連用形の複合名詞＋する・よく使う名詞の組。"""
+
+    def test_te_ma_compound_tail(self):
+        import te_dropped as T
+        self.assertEqual(T.propose('筑前煮を作り置きしておくと便利だ。'), [])
+        self.assertEqual(T.propose('朝はいつも早歩きしている。'), [])
+        self.assertTrue(T.propose('急に変わりしたので驚いた。'))
+        with _Env(CN_TE_MA_COMPOUND_TAIL='0'):
+            self.assertTrue(T.propose('筑前煮を作り置きしておくと便利だ。'))
+
+    def test_colloc_more_common_keep(self):
+        import collocation_repair as C
+        self.assertTrue(C._more_common_kept('寿司', '菓子'))
+        self.assertFalse(C._more_common_kept('社員', '写真'))
+        self.assertFalse(C._more_common_kept('的', '窓'))
+        with _Env(CN_COLLOC_MORE_COMMON_KEEP='0'):
+            self.assertFalse(C._more_common_kept('寿司', '菓子'))
+
+    def test_word_pair_jm_word(self):
+        import word_pair_mark as W
+        self.assertTrue(W._jm_word('医院長'))
+        self.assertFalse(W._jm_word('懐疑室'))
+        with _Env(CN_WORD_PAIR_JM_WORD='0'):
+            self.assertFalse(W._jm_word('医院長'))
+
+    def test_semantic_fit_compound_jm(self):
+        import semantic_fit as F
+        from morphology import tokenize
+        self.assertEqual(F._compound_marks(list(tokenize('医院長に会う。'))), [])
+        with _Env(CN_SF_COMPOUND_JM='0'):
+            self.assertTrue(F._compound_marks(list(tokenize('医院長に会う。'))))
+
+    def test_semantic_fit_case_absence_size(self):
+        import semantic_fit as F
+        self.assertEqual(F.propose('市政を正す。'), [])
+        with _Env(CN_SF_CASE_ABSENCE_SIZE='0'):
+            self.assertEqual(F.propose('市政を正す。'), [(0, 2, '姿勢')])
+
+    def test_keyslip_jm_compound_homophone_run(self):
+        import keyslip_window as K
+        self.assertTrue(K._jm_compound('医院長に会う。', 0, 2))
+        self.assertFalse(K._jm_compound('懐疑室に集まる。', 0, 2))
+        self.assertTrue(K._homophone_run('酵素審で争う。', 0, 2))
+        with _Env(CN_KEYSLIP_HOMOPHONE_RUN='0', CN_KEYSLIP_JM_COMPOUND='0'):
+            self.assertFalse(K._homophone_run('酵素審で争う。', 0, 2))
+            self.assertFalse(K._jm_compound('医院長に会う。', 0, 2))
+
+class Henkan1210d(Henkan1210b):
+    """IME の変換ミスの担当 12-10（henkan_04）: 2字の語を IME が1字ずつ別々に変換した所（隊＋制・意＋絵）を1語に戻す。
+    1字の漢字の後ろにかなの自立の語が残る形（他居＋へん → 対へん）・漢字の続く並びが語にならない形（非＋付け順）は置かない。
+    行は本物の IME で区切って変換した例（ime_mistake_20261106）。"""
+
+    def test_ones(self):
+        self.assertEqual(self._p('工場の生産隊制を見直します。', 'こうじょうのせいさんたいせいをみなおします。',
+                                 [[0, 2, 0, 5], [2, 3, 5, 6], [3, 5, 6, 10], [5, 6, 10, 12], [6, 7, 12, 14], [7, 8, 14, 15],
+                                  [8, 10, 15, 18], [10, 11, 18, 19], [11, 13, 19, 21], [13, 14, 21, 22]]),
+                         [('隊制', '体制')])
+        self.assertEqual(self._p('祖父の意絵には古い時計がある。', 'そふのいえにはふるいとけいがある。',
+                                 [[0, 2, 0, 2], [2, 3, 2, 3], [3, 4, 3, 4], [4, 5, 4, 5], [5, 7, 5, 7], [7, 8, 7, 9],
+                                  [8, 9, 9, 10], [9, 11, 10, 13], [11, 12, 13, 14], [12, 13, 14, 15], [13, 14, 15, 16],
+                                  [14, 15, 16, 17]]),
+                         [('意絵', '家')])
+        with _Env(CN_IME_SPLIT_JOIN_ONES='0'):
+            self.assertEqual(self._p('工場の生産隊制を見直します。', 'こうじょうのせいさんたいせいをみなおします。',
+                                     [[0, 2, 0, 5], [2, 3, 5, 6], [3, 5, 6, 10], [5, 6, 10, 12], [6, 7, 12, 14],
+                                      [7, 8, 14, 15], [8, 10, 15, 18], [10, 11, 18, 19], [11, 13, 19, 21], [13, 14, 21, 22]]),
+                             [])
+
+    def test_two_char_run(self):
+        # 2字の語どうしの続き（もう一度＋整理）は並びの身近さで止めない
+        self.assertEqual(self._p('提案の趣旨をもう一度性利してみます。', 'ていあんのしゅしをもういちどせいりしてみます。',
+                                 [[0, 2, 0, 4], [2, 3, 4, 5], [3, 5, 5, 8], [5, 6, 8, 9], [6, 8, 9, 11], [8, 10, 11, 14],
+                                  [10, 11, 14, 16], [11, 12, 16, 17], [12, 14, 17, 19], [14, 15, 19, 20], [15, 17, 20, 22],
+                                  [17, 18, 22, 23]]),
+                         [('性利して', '整理して')])
+
+    def test_partial_kept(self):
+        self.assertEqual(self._p('ご返信が遅くなり、他居へん失礼いたしました。', 'ごへんしんがおそくなり、たいへんしつれいいたしました。',
+                                 [[0, 1, 0, 1], [1, 3, 1, 5], [3, 4, 5, 6], [4, 5, 6, 8], [5, 6, 8, 9], [6, 8, 9, 11],
+                                  [8, 9, 11, 12], [9, 10, 12, 13], [10, 11, 13, 14], [11, 13, 14, 16], [13, 15, 16, 20],
+                                  [15, 17, 20, 22], [17, 18, 22, 23], [18, 21, 23, 26], [21, 22, 26, 27]]), [])
+        self.assertEqual(self._p('一覧の並び順を非づ毛順に変えた。', 'いちらんのならびじゅんをひづけじゅんにかえた。',
+                                 [[0, 2, 0, 4], [2, 3, 4, 5], [3, 5, 5, 8], [5, 6, 8, 11], [6, 7, 11, 12], [7, 8, 12, 13],
+                                  [8, 9, 13, 14], [9, 10, 14, 15], [10, 11, 15, 18], [11, 12, 18, 19], [12, 14, 19, 21],
+                                  [14, 15, 21, 22], [15, 16, 22, 23]]), [])
+
+
+class Seikaku2Batch05_1210(unittest.TestCase):
+    """正しい文の紫の担当(2) 12-10: 同じ行で書いた漢字の語・名詞の同じ読みで組になる時の述語の直し。"""
+
+    def test_colloc_written_beside(self):
+        import collocation_repair as C
+        self.assertTrue(C._written_beside('橋の端を歩く。', 2, 3, '橋'))
+        self.assertFalse(C._written_beside('荷物が重いのでてつだっつぇください', 9, 11, 'て'))
+        with _Env(CN_COLLOC_WRITTEN_BESIDE='0'):
+            self.assertFalse(C._written_beside('橋の端を歩く。', 2, 3, '橋'))
+
+    def test_homophone_frame_keep(self):
+        import homophone_frame_keep as H
+        r = {'corrected': '箸を渡せる。', 'changed': True, 'details': [('', 'せ', 'かな入力')],
+             'odd_spans': [], 'odd_reasons': []}
+        out = H.keep('箸を渡る。', r)
+        self.assertEqual(out['corrected'], '箸を渡る。')
+        self.assertEqual(out['odd_spans'], [(0, 1)])
+        r2 = {'corrected': '大きな机を部屋の隅に置いた', 'changed': True, 'odd_spans': [], 'odd_reasons': []}
+        self.assertEqual(H.keep('大きな机を部屋の隅に居置いた', r2)['corrected'], '大きな机を部屋の隅に置いた')
+        with _Env(CN_HOMOPHONE_FRAME_KEEP='0'):
+            self.assertEqual(H.keep('箸を渡る。', r)['corrected'], '箸を渡せる。')
+class Henkan1210e(unittest.TestCase):
+    """IME の変換ミスの担当 12-10（henkan_05）: 名詞＋接尾の1字の頭の語を同じ読みの語に（浄化町 → 城下町）・紫の所の読み直しが
+    打った読みのままで身近な語になる所の読みを替える直しは採らない（い血 → 医師）・同じ読みの語にした名詞は 名詞＋を＋動詞
+    の組が例文に無くても戻さない。"""
+
+    def test_head_same(self):
+        import compound_kanji_swap as C
+        self.assertEqual(C.propose('浄化町を歩く。'), [(0, 3, '城下町')])
+        self.assertEqual(C.propose('薬は需要体に結合する。'), [(2, 5, '受容体')])
+        self.assertEqual(C.propose('信念会の会場を探す。'), [(0, 3, '新年会')])
+        # 1字の語＋2字以上の語（刃＋医者）は、2字以上の語を残す読みの同じ辞書の語
+        self.assertEqual(C.propose('刃医者に行く。'), [(0, 3, '歯医者')])
+        self.assertEqual(C.propose('詩歌医に行く。'), [(0, 3, '歯科医')])
+        # 前の段が並びの中だけを1打の直しで別の読みの語にしても（斜陽車 → 使用者）、同じ読みの語が1つなら採る
+        res = {'corrected': '使用者で移動する。', 'details': [('斜陽車', '使用者', 'かな入力')]}
+        self.assertEqual(C.repair_line('斜陽車で移動する。', res)['corrected'], '社用車で移動する。')
+        with _Env(CN_COMPOUND_OVER_KEY='0'):
+            self.assertIs(C.repair_line('斜陽車で移動する。', res), res)
+        # 1打違いの読みにも辞書の複合語が在る（しいん → いいん: 委員会）なら同じ読みの語（試飲会）に決めない
+        self.assertEqual(C.propose('死因会に行く。'), [])
+        # どの語にも付く 時・中（移動時・操作中）は見ない
+        self.assertEqual(C.propose('タブ移動時に表示が消える。'), [])
+        self.assertEqual(C.propose('窓の操作中も色が付く。'), [])
+        with _Env(CN_COMPOUND_HEAD_SAME='0'):
+            self.assertEqual(C.propose('浄化町を歩く。'), [])
+
+    def test_typed_reading_keep(self):
+        import kanji_guess
+        import typed_reading_keep as T
+        face, typed = 'ボタンのい血を左に寄せた。', 'ぼたんのいちをひだりによせた。'
+        words = [[0, 3, 0, 3], [3, 4, 3, 4], [4, 5, 4, 5], [5, 6, 5, 6], [6, 7, 6, 7], [7, 8, 7, 10], [8, 9, 10, 11],
+                 [9, 11, 11, 13], [11, 12, 13, 14], [12, 13, 14, 15]]
+        mp = {}
+        for x in range(len(words)):
+            for y in range(x, len(words)):
+                mp.setdefault(face[words[x][0]:words[y][1]], []).append(typed[words[x][2]:words[y][3]])
+        old = kanji_guess._IME_READINGS_PROVIDER
+        kanji_guess._IME_READINGS_PROVIDER = lambda s, mp=mp: mp.get(s, [])
+        try:
+            self.assertEqual(T.check(face, face, 'ボタンの医師を左に寄せた。'), [(4, 6)])
+            self.assertEqual(T.check(face, face, 'ボタンの位置を左に寄せた。'), [])
+        finally:
+            kanji_guess._IME_READINGS_PROVIDER = old
+        res = {'corrected': face, 'odd_spans': [[4, 6]]}
+        out = {'corrected': 'ボタンの医師を左に寄せた。', 'odd_spans': []}
+        with _Env(CN_TYPED_READING_KEEP='0'):
+            self.assertIs(T.guard(res, out, face), out)
+
+    def test_frame_same_read_nonword(self):
+        import difflib
+        import correction_entry as ce
+        from morphology import tokenize
+        line, done = '浄化町を歩く。', '城下町を歩く。'
+        ops = difflib.SequenceMatcher(None, line, done, autojunk=False).get_opcodes()
+        self.assertTrue(ce._frame_same_read_nonword(line, ops, list(tokenize(done))[0]))
+        line2 = '海洋を歩く。'
+        ops2 = difflib.SequenceMatcher(None, line2, '栄養を歩く。', autojunk=False).get_opcodes()
+        self.assertFalse(ce._frame_same_read_nonword(line2, ops2, list(tokenize('栄養を歩く。'))[0]))
+
+class Seikaku2Batch06_1210(unittest.TestCase):
+    """正しい文の紫の担当(2) 12-10: 部品を替えた続きのよく使う語・部品だけを替えた続きが一般の文に無い語。"""
+
+    def test_compound_whole_rank(self):
+        import semantic_fit as F
+        from morphology import tokenize
+        self.assertEqual(F._compound_marks(list(tokenize('浄化町を歩く。'))), [(0, 3, '城下町')])
+        self.assertEqual(F._compound_marks(list(tokenize('強化書を開く。'))), [(0, 3, '教科書')])
+        with _Env(CN_SF_COMPOUND_WHOLE_RANK='0'):
+            self.assertEqual(F._compound_marks(list(tokenize('浄化町を歩く。'))), [(0, 3, '上下町')])
+
+    def test_purple_homophone_compound_known(self):
+        import purple_homophone as P
+        from morphology import tokenize
+        tok = list(tokenize('浄化町を歩く。'))[0]
+        self.assertTrue(P._compound_unknown('浄化町を歩く。', tok, '上下'))
+        tok2 = list(tokenize('続きを離す。'))[2]
+        self.assertFalse(P._compound_unknown('続きを離す。', tok2, '話す'))
+        with _Env(CN_PH_COMPOUND_KNOWN='0'):
+            self.assertFalse(P._compound_unknown('浄化町を歩く。', tok, '上下'))
+
+
+class Review1211(unittest.TestCase):
+    """補正担当 12-11: レビューの指摘（語の作りとして在りうる取り替え・支えのない を の直し・前の直しを丸ごと戻す所）。"""
+
+    def test_compound_suffix_both(self):
+        import compound_kanji_swap as C
+        # 置く字も元の字もよく付く接尾の字・字を共有する身近な頭の語どうしは、語の作りとして在りうる取り替え
+        self.assertTrue(C._both_productive('販売量', '販売料'))
+        self.assertTrue(C._both_productive('協賛社', '協賛者'))
+        self.assertTrue(C._both_productive('決算書', '結算書'))
+        # 署 はあまり付かない接尾の字・字を共有しない頭の語は今までどおり直す
+        self.assertFalse(C._both_productive('見積署', '見積書'))
+        self.assertFalse(C._both_productive('需要体', '受容体'))
+        with _Env(CN_COMPOUND_SUFFIX_BOTH='0'):
+            self.assertFalse(C._both_productive('販売量', '販売料'))
+
+    def test_compound_suffix_context(self):
+        import compound_kanji_swap as C
+        run = lambda line: C.repair_line(line, {'corrected': line, 'changed': False, 'odd_spans': [], 'odd_reasons': []})
+        # どちらも成り立つ取り替えは、直さず紫も付けない
+        r = run('参加社の一覧を見る。')
+        self.assertEqual((r['corrected'], r.get('odd_spans')), ('参加社の一覧を見る。', []))
+        # の でつながる語の分類が直し先とだけ共通なら直す（皆様・者＝人、支払い・料＝経済）
+        self.assertEqual(run('参加社の皆様に連絡。')['corrected'], '参加者の皆様に連絡。')
+        self.assertEqual(run('利用量の支払い。')['corrected'], '利用料の支払い。')
+        self.assertEqual(run('利用量の合計。')['corrected'], '利用量の合計。')
+        with _Env(CN_COMPOUND_SUFFIX_CONTEXT='0'):
+            r = run('参加社の皆様に連絡。')
+            self.assertEqual(r['corrected'], '参加社の皆様に連絡。')
+            self.assertIn((0, 3), [tuple(x[:2]) for x in r['odd_spans']])
+
+    def test_over_key_keeps_previous(self):
+        import compound_kanji_swap as C
+        # 当たりが全部決めた所に掛かる時は、前の段の直しをそのまま返す（戻した行に古い spans を残さない）
+        line = '斜陽車で行く'
+        prev = {'corrected': '使用者で行く', 'changed': True, 'spans': [[0, 3]], 'original_spans': [[0, 3]],
+                'details': [['斜陽車', '使用者', 'x']]}
+        r = C.repair_line(line, prev, decided=[(0, 3)])
+        self.assertEqual(r['corrected'], '使用者で行く')
+
+    def test_doon_obj_unsupported(self):
+        import doon_cue as D
+        fix = lambda line: [(line[a:b], new) for a, b, new, _why in D.find(line)]
+        # 例文の組も意味の分類も支えない を の直しは紫まで
+        self.assertEqual(fix('集会を明ける'), [('明ける', None)])
+        self.assertEqual(fix('窓を明ける'), [('明ける', '開ける')])
+        with _Env(CN_DOON_OBJ_UNSUPPORTED='0'):
+            self.assertEqual(fix('集会を明ける'), [('明ける', '開ける')])
+
+    def test_typed_reading_partial(self):
+        import typed_reading_keep as T
+        out = {'corrected': 'かいうけお', 'details': [['あ', 'か', 'x'], ['え', 'け', 'y']], 'odd_spans': []}
+        r = T._partial('あいうえお', 'かいうけお', out, [(0, 1)])
+        self.assertEqual(r['corrected'], 'あいうけお')
+        self.assertEqual(r['details'], [['え', 'け', 'y']])
+        # ほかに残る直しが無ければ None（今までどおり読み直しごと戻す）
+        self.assertIsNone(T._partial('あいうえお', 'かいうえお', out, [(0, 1)]))
+
+
+class Review1212(unittest.TestCase):
+    """補正担当 12-12: レビューの残り（キーの名前を1つずつ並べず <キー> の形で見る）。"""
+
+    def test_key_name_cue(self):
+        import doon_cue as D
+        fix = lambda line: [(line[a:b], new) for a, b, new, _why in D.find(line)]
+        for line in ('PgDnを推した。', 'F12を推す。', 'Alt＋Xを推す。', 'メニューキーを推す。'):
+            self.assertEqual([n for _w, n in fix(line)], [line[line.index('推'):line.index('推') + 2].replace('推', '押')], line)
+        # 名前・1字の英字（A案）は推す のまま
+        for line in ('Bを推す。', 'Taroを推す。'):
+            self.assertEqual(fix(line), [], line)
+        with _Env(CN_DOON_KEY_NAME='0'):
+            self.assertEqual(fix('PgDnを推した。'), [])
+
+    def test_typed_reading_one_face(self):
+        import kanji_guess
+        import typed_reading_keep as T
+        face, typed = 'カップのい血を右に寄せた。', 'かっぷのいちをみぎによせた。'
+        words = [[0, 3, 0, 3], [3, 4, 3, 4], [4, 5, 4, 5], [5, 6, 5, 6], [6, 7, 6, 7], [7, 8, 7, 9], [8, 9, 9, 10],
+                 [9, 11, 10, 12], [11, 12, 12, 13], [12, 13, 13, 14]]
+        mp = {}
+        for x in range(len(words)):
+            for y in range(x, len(words)):
+                mp.setdefault(face[words[x][0]:words[y][1]], []).append(typed[words[x][2]:words[y][3]])
+        old = kanji_guess._IME_READINGS_PROVIDER
+        kanji_guess._IME_READINGS_PROVIDER = lambda s, mp=mp: mp.get(s, [])
+        res = {'corrected': face, 'odd_spans': [[4, 6]], 'odd_reasons': [(4, 6, 'x')]}
+        out = {'corrected': 'カップの医師を右に寄せた。', 'odd_spans': []}
+        clean = lambda t: {'corrected': t, 'odd_spans': []}
+        try:
+            # 打った読み いち の身近な語の並べ直しは 位置 だけなので、紫にせず 位置 に直す
+            self.assertEqual(T.guard(res, out, face, clean)['corrected'], 'カップの位置を右に寄せた。')
+            # 直した行を通し直して紫が残るなら、今までどおり紫
+            purple = lambda t: {'corrected': t, 'odd_spans': [[4, 6]]}
+            self.assertEqual(T.guard(res, out, face, purple)['corrected'], face)
+            with _Env(CN_TYPED_READING_KEEP_ONE='0'):
+                self.assertEqual(T.guard(res, out, face, clean)['corrected'], face)
+        finally:
+            kanji_guess._IME_READINGS_PROVIDER = old
+
+
+
+class CopyCompare880(unittest.TestCase):
+    """補正担当 12-12: 写し比べ 880 の後戻りの直し（作った例）。"""
+
+    def test_swap_rival_symbol(self):
+        import swap_rival_tie as T
+        # かなを記号にした直しは、入れ替えの形と格子で比べない
+        self.assertEqual(T.doubtful('完了めぬ', '完了？！'), [])
+        with _Env(CN_SWAP_RIVAL_SYMBOL='0'):
+            self.assertEqual(T.doubtful('完了めぬ', '完了？！'), [(2, 4)])
+        # 漢字の後ろの小書きは打てても読めない形
+        self.assertTrue(T._small_unattached('雨ゃま', 0))
+        self.assertFalse(T._small_unattached('ちゃま', 0))
+
+    def test_swap_rival_tie_check(self):
+        import swap_rival_tie as T
+        line, out = 'たぶいごうする', 'タブ移行する'
+        got = T.doubtful(line, out)
+        self.assertEqual(got, [(0, 5)])
+        # 入れ替えた形が補正を通して読めない（check が偽）なら迷いと見ない
+        self.assertEqual(T.doubtful(line, out, check=lambda s: False), [])
+        self.assertEqual(T.doubtful(line, out, check=lambda s: True), got)
+
+    def test_keyslip_word_guards(self):
+        import keyslip_window as K
+        # 1字ずつの切れ（変｜度）は IME の選び違いの跡ではない。酵素｜審 は今までどおり
+        self.assertFalse(K._homophone_run('変度を見る', 0, 2))
+        self.assertTrue(K._homophone_run('酵素審で争う', 0, 3))
+        with _Env(CN_KEYSLIP_HOMOPHONE_RUN_WORD='0'):
+            self.assertTrue(K._homophone_run('変度を見る', 0, 2))
+        # 頭の語が単独でまず使わない語（切磋）なら 語＋接尾 として守らない
+        self.assertFalse(K._head_suffix_compound('切磋性が', 0, 3))
+        self.assertTrue(K._head_suffix_compound('神話性が', 0, 3))
+
+    def test_split_join_rentai(self):
+        import kanji_guess
+        import ime_split_join as S
+        face, typed = 'その語を見る', 'そのごをみる'
+        W = [[0, 2, 0, 2], [2, 3, 2, 3], [3, 4, 3, 4], [4, 6, 4, 6]]
+        mp = {}
+        for x in range(len(W)):
+            for y in range(x, len(W)):
+                mp.setdefault(face[W[x][0]:W[y][1]], []).append(typed[W[x][2]:W[y][3]])
+        old = kanji_guess._IME_READINGS_PROVIDER
+        kanji_guess._IME_READINGS_PROVIDER = lambda s, mp=mp: mp.get(s, [])
+        try:
+            # 連体詞 その は自立の語なので、後ろの1字の漢字と1語にまとめない
+            self.assertEqual(S.propose(face), [])
+            with _Env(CN_IME_SPLIT_JOIN_RENTAI='0'):
+                self.assertEqual(S.propose(face), [(0, 3, 'その後')])
+        finally:
+            kanji_guess._IME_READINGS_PROVIDER = old
+
+    def test_guess_reading_typed(self):
+        import ime_reconvert
+        import guess_reading_keep as G
+        line, fixed = '跳港した', '兆候した'
+        self.assertEqual(G._spans(line, fixed), [(0, 2, 0, 2)])
+        old = ime_reconvert.typed_reverse
+        # 打った記録の読み（ちょうこう）からなら説明が付くので戻さない
+        ime_reconvert.typed_reverse = lambda text, *a, **k: (
+            'ちょうこうした', [(0, 2, 0, 5, '名詞', 'typed'), (2, 4, 5, 7, '動詞', 'kana')])
+        try:
+            self.assertEqual(G._spans(line, fixed), [])
+            with _Env(CN_GUESS_READING_KEEP_IME='0'):
+                self.assertEqual(G._spans(line, fixed), [(0, 2, 0, 2)])
+        finally:
+            ime_reconvert.typed_reverse = old
+        # 打った記録が無くても、IME の逆変換の読みからなら説明が付く
+        ime_reconvert._IME_REVERSE[line] = ('ちょうこうした', ((0, 2, 0, 5, '名詞', ''), (2, 4, 5, 7, '動詞', '')))
+        try:
+            self.assertEqual(G._spans(line, fixed), [])
+        finally:
+            ime_reconvert._IME_REVERSE.pop(line, None)
+
+    def test_ka_suffix_line(self):
+        import kana_lattice_place as K
+        res = {'corrected': '最大か', 'odd_spans': [], 'details': [('さいだい', '最大', 'かな入力')]}
+        self.assertEqual(K.ka_suffix_line('さいだいか', res)['corrected'], '最大化')
+        # 文の行（問いとも読める）・紫の残る行は見ない
+        self.assertIs(K.ka_suffix_line('これはさいだいか', {'corrected': 'これは最大か'})['corrected'], 'これは最大か')
+        with _Env(CN_LATTICE_KA_SUFFIX='0'):
+            self.assertEqual(K.ka_suffix_line('さいだいか', res)['corrected'], '最大か')
+
+    def test_colloc_common_class(self):
+        import collocation_repair as C
+        self.assertFalse(C._more_common_kept('変身', '返信'))
+        self.assertTrue(C._more_common_kept('寿司', '菓子'))
+        with _Env(CN_COLLOC_MORE_COMMON_CLASS='0'):
+            self.assertTrue(C._more_common_kept('変身', '返信'))
 
 
 if __name__ == '__main__':

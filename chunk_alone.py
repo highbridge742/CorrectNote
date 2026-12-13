@@ -202,6 +202,27 @@ def _changes_glossed(chunk, new, kana_chunks):
     return False
 
 
+def _touches_variable(line, s, e, new):
+    """単体の答え new が、語句 line[s:e] の中の1字の英字のうち、行全体で変数の書き方（同じ字が別の所にも1字で立つ）の
+    ものに掛かるか。"""
+    if os.environ.get('CN_LEFTOVER_VARIABLE') == '0':
+        return False
+    try:
+        from correction_entry import _variable_latin
+    except Exception:
+        return False
+    chunk = line[s:e]
+    for tag, i1, i2, _j1, _j2 in difflib.SequenceMatcher(None, chunk, new, autojunk=False).get_opcodes():
+        if tag == 'equal':
+            continue
+        for k in range(i1, i2):
+            c = chunk[k]
+            if (c.isascii() and c.isalpha()) or 'Ａ' <= c <= 'ｚ':
+                if _variable_latin(line, s + k, s + k + 1):
+                    return True
+    return False
+
+
 def _review(line, result, call, calcs=()):
     found = chunks(line)
     if calcs and os.environ.get('CN_CHUNK_ALONE_CALC') != '0':
@@ -260,6 +281,17 @@ def _review(line, result, call, calcs=()):
             # 語句の中の漢字の語の読みが、同じ行に かな の語句として書き添えてある（よるかつ — 夜活／夜の活動）。書き手が
             # 読みと表記を両方示した語なので、単体の答えで別の表記に替えない（2026-11-20 うにの誤判定タブ: 夜活→悪活）。
             # CN_CHUNK_ALONE_GLOSSED=0 で前のまま
+            continue
+        if (new != line[s:e] and _kana_only(line[s:e].strip().lstrip('、，,・ 　')) and os.environ.get('CN_LATTICE_READING_HEAD') != '0'
+                and e + 1 < len(line) and line[e] in '（(' and '一' <= line[e + 1] <= '鿿'):
+            # 語句の頭の読点（）、とくしゅ（特殊…）の 、）は前の読みの見出しとの区切りで、かなの見出しの一部と見る
+            # かなの語句のすぐ後ろに（漢字…）がある読みの見出し（きせいせん（規制線、紀勢線…））は、かなの形を書き手が
+            # 示した所。単体の答えで漢字にしない（2026-12-06 補正担当、写しのタブの正しい文。kana_lattice_place と同じ決まり）
+            continue
+        if new != line[s:e] and _touches_variable(line, s, e, new):
+            # 単体の答えが、行の別の所にも1字で立つ英字（順位k・kの整数値: 式の変数）を消す・替える形。語句の中では
+            # 1度きりでも行全体では変数の書き方なので、打ち残しと見て消さない（2026-12-06 補正担当、写しのタブの正しい文。
+            # correction_entry._variable_latin と同じ決まり。CN_LEFTOVER_VARIABLE=0 で前のまま）
             continue
         nxt = _splice(line, out, s, e, new)
         if nxt is None or (nxt['corrected'] == out['corrected'] and len(nxt.get('odd_spans') or ()) == len(out.get('odd_spans') or ())):

@@ -54,6 +54,52 @@ def drag_on(environ=None):
     return environ.get('CN_DRAG_MOVE') != '0'
 
 
+# 掴めない理由の診断（2026-12-06 うにさん「統合モードで、長押しの単語選択と、ドラッグ移動が動いていない」「同時に起動している
+# 検査用のライトモードのウインドウではできる」・R-20261206-01）。写しでは再現しないので、押した時に「掴んだ／掴まなかった理由」を
+# 状態の欄に出す。開発の PC だけ（アプリのフォルダに DIAG_MARKER の印がある時）。ファイルには何も書かない。
+# CN_DRAG_DIAG=1 でどこでも入れる、=0 でどこでも入れない
+DIAG_MARKER = 'drag_diag.enable'
+
+
+def diag_on(environ=None, frozen=None, folder=None):
+    import sys
+    environ = os.environ if environ is None else environ
+    value = environ.get('CN_DRAG_DIAG')
+    if value in ('0', '1'):
+        return value == '1'
+    frozen = bool(getattr(sys, 'frozen', False)) if frozen is None else frozen
+    if frozen:
+        return False
+    folder = os.path.dirname(os.path.abspath(__file__)) if folder is None else folder
+    return os.path.exists(os.path.join(folder, DIAG_MARKER))
+
+
+def _diag_show(app, text):
+    try:
+        app.status.configure(text='長押し・掴みの診断: ' + text)
+    except Exception:
+        pass
+
+
+def check_release(app, widget, event=None):
+    """本文の欄の左の離し（app._on_editor_release）で呼ぶ。診断が入っている時だけ、束縛の札が外れていないか・
+    この押しが CnDragMove まで届いたかを見て、届いていなければ状態の欄に出す。"""
+    if not diag_on():
+        return
+    try:
+        tags = tuple(widget.bindtags())
+    except Exception:
+        return
+    d = getattr(widget, '_cn_drag_move', None)
+    if d is None or TAG not in tags:
+        _diag_show(app, '束縛の札（%s）が本文の欄から外れています。並び: %s' % (TAG, ' / '.join(tags[:8])))
+        return
+    if d.presses == d.seen:
+        before = tags[:tags.index(TAG)]
+        _diag_show(app, 'この押しは掴みの手続きまで届いていません（前で止めた束縛がある）。前の札: %s' % ' / '.join(before))
+    d.seen = d.presses
+
+
 _KEEP = object()
 
 
@@ -74,6 +120,8 @@ class DragMove:
         self.fired = False
         self.scroll_job = None
         self.scroll_at = None           # 送り続ける間の指の位置（欄の中の x, y）
+        self.presses = 0                # 診断（check_release）: 押しが届いた数と、離しで見た数
+        self.seen = 0
         widget.bind_class(TAG, '<ButtonPress-1>', self.press)
         widget.bind_class(TAG, '<B1-Motion>', self.motion)
         widget.bind_class(TAG, '<ButtonRelease-1>', self.release)
@@ -174,9 +222,14 @@ class DragMove:
                 pass
             self.timer = None
 
+    def _diag(self, text):
+        if diag_on():
+            _diag_show(self.app, text)
+
     def _fire(self, x, y):
         self.timer = None
         if self.state is not None or self._title_has_cursor():
+            self._diag('長押し: 取りやめ（%s）' % ('タイトルの行にカーソル' if self.state is None else '掴み中'))
             return
         w = self.w
         try:
@@ -189,6 +242,7 @@ class DragMove:
                 self.fired = True
         except Exception:
             pass
+        self._diag('長押しで語を選んだ' if self.fired else '長押し: 語が見つからない')
 
     def _by_touch(self):
         """いまの押しが指から来たか（paper_window が窓の知らせで覚えた印）。指の押しは長押しの語選び・範囲の掴みに
@@ -206,9 +260,14 @@ class DragMove:
         self.state = None
         self.fired = False
         self.start = (e.x, e.y)
+        self.presses += 1
         if self._title_has_cursor() or self._in_header(e.x, e.y) or (e.state & 0x0001):
+            if diag_on():
+                self._diag('掴まない: %s' % ('タイトルの行にカーソル（title_inline）' if self._title_has_cursor()
+                                            else '見出しの行の上' if self._in_header(e.x, e.y) else 'Shift を押している'))
             return None
         if self._by_touch():
+            self._diag('掴まない: 指・ペンの押しと見た（paper_window）')
             return None
         w = self.w
         try:
@@ -226,9 +285,22 @@ class DragMove:
                     w.focus_set()
                 except Exception:
                     pass
+                self._diag('範囲を掴んだ（%s〜%s）' % (first, last))
                 return 'break'
         if longpress_on():
             self.timer = w.after(LONGPRESS_MS, lambda x=e.x, y=e.y: self._fire(x, y))
+        if diag_on():
+            if not ranges:
+                why = '選択なし'
+            elif not drag_on():
+                why = 'ドラッグ移動が切り（CN_DRAG_MOVE=0）'
+            else:
+                try:
+                    within = self._cmp(idx, '>=', first) and self._cmp(idx, '<', last)
+                except Exception:
+                    within = False
+                why = ('範囲の端（%s・範囲 %s〜%s）' if within else '範囲の外（%s・範囲 %s〜%s）') % (idx, first, last)
+            self._diag('掴まない: %s・%s' % (why, '長押しを待つ' if self.timer is not None else '長押しは切り'))
         return None
 
     def _moved(self, e):
@@ -239,6 +311,7 @@ class DragMove:
     def motion(self, e):
         if self.timer is not None and self._moved(e):
             self._cancel_timer()            # 押している間に動いた: 長押しは無効（今までのドラッグ選択）
+            self._diag('長押し: 押している間に動いたので取りやめ（ふつうのドラッグ選択）')
         if self.state == 'armed' and self._moved(e):
             self.state = 'dragging'
             self._caret_on()

@@ -1,5 +1,5 @@
 <h1>CorrectNote Manual</h1>
-<p class="muted">Version 1.20.1</p>
+<p class="muted">Version 1.20.2</p>
 <p class="lang-switch"><a href="README.md">日本語</a></p>
 <p class="store-badge"><a href="https://apps.microsoft.com/detail/9NJZGX71LHTZ?referrer=appbadge&amp;mode=direct"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Get it from Microsoft Store"></a> <a href="https://github.com/highbridge742/CorrectNote/releases/latest/download/CorrectNote.exe"><img src="assets/readme_manual/manual-097.svg" width="200" alt="Download the latest version directly from GitHub"></a></p>
 

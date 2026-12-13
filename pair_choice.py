@@ -23,6 +23,7 @@ LOOSE_PAIR = 10  # 元の名詞が例文に無く、候補の組がこれだけ�
 LOOSE_WF_MARGIN = 100
 CUT_FIX = 100   # その名詞が1つだけで例文にこれだけ出るなら直す
 ONE_RATIO = 30   # 漢字1字の名詞は、候補の名詞が例文でこれだけ多く出ること
+ZERO_NOUN = 10   # 例文に出ない名詞に紫を付けるのは、同じ読みの候補が例文にこれだけ出るとき（2026-12-10）
 CUT_NOUN = 20    # 述語の無い行（名詞＋助詞で終わる）で紫にするのは、1打違いの名詞が例文にこれだけ出るとき
 _DEMONSTRATIVE = frozenset(('この', 'その', 'あの', 'どの'))
 _FORMAL = {'ん', 'の', 'よう', 'こと', 'もの', 'ところ', 'わけ', 'はず', 'ため', 'とき', 'そう'}
@@ -88,6 +89,87 @@ def _contexts(toks, i):
     if i + 1 < len(toks) and toks[i + 1].pos == '動詞' and _base(toks[i + 1]) not in ('ある', 'いる', 'なる'):
         out.append(('続', None, _base(toks[i + 1])))
     return out
+
+
+_FAR_CASE = ('を', 'に', 'が', 'で', 'へ', 'から', 'まで', 'と', 'より')
+_FAR_SKIP = frozenset(('する', 'ある', 'いる', 'なる', 'できる', '思う', '言う', 'くださる', 'いう', 'くる', 'いく', 'みる',
+                       'おく', 'しまう', 'もらう', 'くれる', 'やる', 'ない', 'いい', 'よい'))
+
+
+def _far_contexts(toks, i):
+    """i の名詞＋格助詞 の後ろ、同じ文の中の離れた述語との組（公邸で サッカーをして 遊んで → で・遊ぶ）。
+    すぐ後ろの述語は _contexts が見るので、2つ目より後ろの述語だけ。する・ある・なる など、どの名詞にも付く述語は見ない
+    （2026-12-10 変換ミスの担当）。"""
+    if i + 2 >= len(toks):
+        return []
+    p = toks[i + 1]
+    if p.pos != '助詞' or p.surface not in _FAR_CASE or p.start != toks[i].end:
+        return []
+    out = []
+    for j in range(i + 2, len(toks)):
+        t = toks[j]
+        if t.pos == '記号' and t.surface in '。．！？!?「」『』（）()':
+            break
+        if j == i + 2:
+            continue
+        if t.pos in ('動詞', '形容詞') and getattr(t, 'pos_sub', '') == '自立' and _base(t) not in _FAR_SKIP:
+            out.append((p.surface, None, _base(t)))
+    return list(dict.fromkeys(out))
+
+
+@lru_cache(maxsize=1)
+def _breadth_index():
+    """組の型ごとに、X の所に入る語が例文に何種類在るか（('を', None, '伝える') → 14 など）。"""
+    tab = _table()
+    if not tab:
+        return {}, {}
+    right, left = {}, {}
+    for k in tab[0]:
+        a, l, r = k.split('\t')
+        right[(a, r)] = right.get((a, r), 0) + 1
+        left[(a, l)] = left.get((a, l), 0) + 1
+    return right, left
+
+
+def _breadth(ctx):
+    k, l, r = ctx
+    right, left = _breadth_index()
+    return right.get((k, r), 0) if l is None else left.get((k, l), 0)
+
+
+EXPECT_BREADTH = 50   # 組の型が例文でこれ以上の種類の語を取る（に行く・の彼女・になる）なら、組が無いことを証にしない
+EXPECT_MARK = 3   # 元の名詞が候補と同じくらい組に合うなら例文にこれだけ出るはず（の数で0）のとき紫
+EXPECT_FIX = 6    # これ以上で、すぐ隣の組が FIX_PAIR 以上なら直す
+
+
+def _narrow_counts(pairs, allc, near, alt):
+    """組の型の取る語が狭い（EXPECT_BREADTH 未満）型だけで数えた (c, cn)。"""
+    a = [x for x in allc if _breadth(x) < EXPECT_BREADTH]
+    b = [x for x in near if _breadth(x) < EXPECT_BREADTH]
+    return (max((_count(pairs, k, l, r, alt) for k, l, r in a), default=0),
+            max((_count(pairs, k, l, r, alt) for k, l, r in b), default=0))
+
+
+def _expected(c, cn, here, there):
+    """元の名詞（例文に here 回）が、候補（there 回・この組 c 回、すぐ隣の組 cn 回）と同じ割合でこの組に出るなら
+    例文に何回出るはずか。その数が EXPECT_MARK 以上なのに一度も出ないなら、元の名詞はこの組に合わない（石を伝える:
+    意思を伝える 9回・意思 43回・石 142回 → 30回出るはず）。例文によく出る身近な語どうしの選び違い（IME が身近な
+    同じ読みの語を出した形）を、一般の文の珍しさの差に頼らずに見る。元の名詞が例文に少ない語（技術の語）は数が
+    足りず見ない。返り値 None か (紫, 直すときの cn)（直さないなら 0）。2026-12-10 変換ミスの担当（PC の IME の全体変換の
+    試験: 退職の石を伝えました）。CN_PAIR_EXPECT=0 で前のまま"""
+    if os.environ.get('CN_PAIR_EXPECT') == '0' or here <= 0 or there <= 0 or c < MIN_PAIR:
+        return None
+    if c * here / there < EXPECT_MARK:
+        return None
+    return True, (cn if cn >= FIX_PAIR and cn * here / there >= EXPECT_FIX else 0)
+
+
+def _alone_one(toks, i):
+    """漢字1字の名詞が、前の名詞・接頭詞に付かず（複合語の尻でない）、すぐ後ろが助詞の 〜の か。"""
+    t = toks[i]
+    if i and toks[i - 1].end == t.start and toks[i - 1].pos in ('名詞', '接頭詞'):
+        return False
+    return i + 2 < len(toks) and toks[i + 1].surface == 'の' and toks[i + 1].start == t.end
 
 
 def _cut_object(toks, i):
@@ -163,6 +245,34 @@ def _pred_alternatives(base, pos):
     return out
 
 
+_GAP_CASE = ('が', 'を', 'に', 'で', 'へ', 'と', 'から')
+
+
+def _adverb_gap(toks, j):
+    """述語 toks[j] のすぐ前が 副詞1つ か 形容動詞の語幹＋に で、その前が 名詞＋格助詞 なら、その格助詞の位置の次
+    （副詞の位置）を返す。無ければ None。"""
+    k = None
+    if j >= 3 and toks[j - 1].pos == '副詞' and toks[j - 1].end == toks[j].start:
+        k = j - 1
+    elif (j >= 4 and toks[j - 1].surface == 'に' and str(getattr(toks[j - 1], 'pos_sub', '')).startswith('副詞化')
+          and str(getattr(toks[j - 2], 'pos_sub', '')).startswith('形容動詞語幹')):
+        k = j - 2
+    if k is None or k < 2:
+        return None
+    p, n = toks[k - 1], toks[k - 2]
+    if p.pos != '助詞' or p.surface not in _GAP_CASE or p.start != n.end or not _noun(n):
+        return None
+    return k
+
+
+class _PredAt:
+    """述語の語を、前の助詞のすぐ後ろに在るように見せる（_pred_marks の並びの確かめ t.start == p.end を通すため）。"""
+    def __init__(self, t, p):
+        self._t, self.start = t, p.end
+    def __getattr__(self, name):
+        return getattr(self._t, name)
+
+
 def _pred_marks(toks, pairs):
     """名詞＋助詞＋述語の組が例文に一度も無く、同じ読みの別の漢字の述語の組なら例文に在る所（2026-11-05 ローマ字担当）。
     靴を吐いて→履いて・電車が泊まって→止まって・雪が振る→降る。直すのは候補が1つで組が PRED_FIX 回以上のとき、ほかは紫。"""
@@ -171,6 +281,13 @@ def _pred_marks(toks, pairs):
         t, p, n = toks[j], toks[j - 1], toks[j - 2]
         if t.pos not in _PRED_POS or getattr(t, 'pos_sub', '') not in ('自立', '') or not _kanji_word(t.surface):
             continue
+        # 名詞＋格助詞 と述語の間に副詞1つ（少し・とても）か 形容動詞の語幹＋に（きれいに）が挟まる所も、その名詞＋助詞との組で
+        # 見る（花がきれいに割きました → 咲き、2026-12-10 変換ミスの担当）。CN_PAIR_PRED_ADVERB=0 で前のまま
+        if p.pos != '助詞' or p.surface in ('に',) and getattr(p, 'pos_sub', '').startswith('副詞化'):
+            k = _adverb_gap(toks, j) if os.environ.get('CN_PAIR_PRED_ADVERB') != '0' else None
+            if k is not None:
+                p, n = toks[k - 1], toks[k - 2]
+                t = _PredAt(t, p)
         # 形式の名詞（ところ・もの）も、組の回数が十分在る所だけ見る（ところに棲んで → 住んで）。直さず紫だけ。
         # 2026-11-29 補正担当・うにのタイピング検査。CN_PAIR_PRED_FORMAL=0 で前のまま
         formal = (n.pos == '名詞' and n.surface in _FORMAL and n.surface not in ('ん', 'の')
@@ -219,7 +336,8 @@ def _pred_marks(toks, pairs):
             # 選び違いの証にならない。別の述語の組も少ない（PRED_FIX 未満）なら紫にしない（作った正しい文: 家の鍵を閉める が
             # 鍵を締める 3回 だけで紫になっていた・2026-11-14）
             continue
-        marks.append((t.start, t.end, best[0][1] if len(best) == 1 and best[0][0] >= PRED_FIX and not formal else None))
+        t0 = getattr(t, '_t', t)
+        marks.append((t0.start, t0.end, best[0][1] if len(best) == 1 and best[0][0] >= PRED_FIX and not formal else None))
     return marks
 
 
@@ -278,15 +396,22 @@ def propose(text, input_method='kana'):
         if not _noun(t) or (len(t.surface) < 2 and not one) or not _kanji_word(t.surface):
             continue
         ctx = _contexts(toks, i)
+        # 名詞＋格助詞 の離れた述語との組も見る（2026-12-10 変換ミスの担当: 公邸でサッカーをして遊んで → 校庭）。
+        # 元の名詞にこの組が在れば触らない側に効き、候補の証は紫まで（far だけの証では直さない）。CN_PAIR_FAR_PRED=0 で前のまま
+        far = _far_contexts(toks, i) if os.environ.get('CN_PAIR_FAR_PRED') != '0' else []
+        far = [c for c in far if c not in ctx]
+        # 漢字1字の名詞が IME の語として 〜の＋名詞 に立つ所（飴の日 → 雨の日）は、右の名詞との の の組も見る
+        # （2026-12-10 変換ミスの担当）。複合語の尻（研究｜所の）は見ない。CN_PAIR_ONE_NO=0 で前のまま
+        one_no = one and os.environ.get('CN_PAIR_ONE_NO') != '0' and _alone_one(toks, i)
         if one:
-            ctx = [c for c in ctx if c[0] not in ('続', '連体', 'の')]
+            ctx = [c for c in ctx if c[0] not in ('続', '連体', 'の') or (one_no and c[0] == 'の' and c[1] is None)]
             # すぐ前の名詞・接頭詞に付いた1字（構成｜素・研究｜所）は複合語の尻で、切れ端ではない（2026-11-29 写しの
             # 全タブ比べ: 構成素を持たない に紫）。CN_PAIR_ONE_CHAR_COMPOUND=0 で前のまま
             if (i and toks[i - 1].end == t.start and toks[i - 1].pos in ('名詞', '接頭詞')
                     and os.environ.get('CN_PAIR_ONE_CHAR_COMPOUND') != '0'):
                 continue
         cut = input_method == 'kana' and _cut_object(toks, i) and not one
-        if (not ctx and not cut) or any(_count(pairs, k, l, r, t.surface) for k, l, r in ctx):
+        if (not ctx and not cut and not far) or any(_count(pairs, k, l, r, t.surface) for k, l, r in ctx + far):
             continue
         # 組が「名詞＋する」だけの所（追究して）: する はどのサ変の名詞にも付くので、組の回数は名詞の使われやすさを
         # 数えるだけで、同じ読みの名詞の選び分けの証にならない。元の名詞が一般の文で稀（SURU_ONLY_RARE 以上・皆済 治国）なら
@@ -306,32 +431,43 @@ def propose(text, input_method='kana'):
         here = nouns.get(t.surface, 0)
         best = []
         same = _alternatives(t.surface, _hira(t.reading))
-        for alt in (same if ctx else ()):
-            c = max(_count(pairs, k, l, r, alt) for k, l, r in ctx)
+        near, allc = ctx, ctx + far
+        for alt in (same if allc else ()):
+            c = max(_count(pairs, k, l, r, alt) for k, l, r in allc)
+            cn = max((_count(pairs, k, l, r, alt) for k, l, r in near), default=0)
             # 元の名詞が例文に一度も出ず、候補の組が例文によく在るなら、一般の文の珍しさの差は緩める（来襲の月曜日・紫まで）
             loose = here == 0 and c >= LOOSE_PAIR
             if one:
-                # 一般の文（技術の語の多い文）の珍しさは見ない（液 と 駅 は一般の文では同じくらい）。例文の差だけで決めるので
-                # 直さず紫だけ（下の marks で直し先を付けない）
+                # 一般の文（技術の語の多い文）の珍しさは見ない（液 と 駅 は一般の文では同じくらい）。例文の差だけで決める
                 if c >= FIX_PAIR and nouns.get(alt, 0) >= ONE_RATIO * max(here, 1):
-                    best.append((c, alt))
+                    best.append((c, alt, cn))
+                elif len(alt) >= 2 and _expected(*_narrow_counts(pairs, allc, near, alt), here, nouns.get(alt, 0)):
+                    best.append((c, alt, _expected(*_narrow_counts(pairs, allc, near, alt), here, nouns.get(alt, 0))[1]))
                 continue
             if c >= MIN_PAIR and nouns.get(alt, 0) >= RATIO * max(here, 1) and \
                     _rarer_in_general(t.surface, alt, LOOSE_WF_MARGIN if loose else None):
-                best.append((c, alt))
+                best.append((c, alt, cn))
+            elif _expected(*_narrow_counts(pairs, allc, near, alt), here, nouns.get(alt, 0)):
+                best.append((c, alt, _expected(*_narrow_counts(pairs, allc, near, alt), here, nouns.get(alt, 0))[1]))
+            elif (here == 0 and c >= MIN_PAIR and nouns.get(alt, 0) >= ZERO_NOUN
+                  and os.environ.get('CN_PAIR_ZERO_PURPLE') != '0'):
+                # 元の名詞が例文に一度も出ず、同じ読みのよく出る名詞（例文 ZERO_NOUN 回以上）の組なら例文に在る所は、
+                # 一般の文で同じくらいの語でも紫だけ付ける（公邸でサッカーをして遊んで → 校庭、2026-12-10 変換ミスの担当:
+                # うにのタイピング検査）。直さない（cn=0）。CN_PAIR_ZERO_PURPLE=0 で前のまま
+                best.append((c, alt, 0))
         # 1打違いの読みの名詞（かな入力・母音の段が1つ違う読み）: 元の名詞は例文に一度も出ず、一般の文でもはっきり稀なときだけ
         # 組が「名詞＋する」だけなら、1打違いの読みの名詞（改作 → 解散）は する の付きやすさを数えるだけで選び分けの証に
         # ならない（同じ読みの選び違いより根拠が弱い）。1打違いは見ない（2026-11-09 正しい文 小説を改作した を崩した）。
         # CN_PAIR_KEY_SURU=0 で前のまま
         key_ok = not (suru_only and os.environ.get('CN_PAIR_KEY_SURU') != '0') and not one
-        if not best and ctx and input_method == 'kana' and here == 0 and key_ok:
+        if not best and near and input_method == 'kana' and here == 0 and key_ok:
             for alt in _key_alternatives(t.surface, _hira(t.reading)) - same:
-                c = max(_count(pairs, k, l, r, alt) for k, l, r in ctx)
+                c = max(_count(pairs, k, l, r, alt) for k, l, r in near)
                 # 候補の組が例文に十分多い（LOOSE_PAIR 以上: 京都に行く 13回）なら、一般の文の珍しさの差は緩める（境地に行く）。
                 # 2026-11-29 補正担当。CN_PAIR_KEY_LOOSE=0 で前のまま
                 loose_k = c >= LOOSE_PAIR and os.environ.get('CN_PAIR_KEY_LOOSE') != '0'
                 if c >= KEY_PAIR and _rarer_in_general(t.surface, alt, LOOSE_WF_MARGIN if loose_k else KEY_WF_MARGIN):
-                    best.append((c, alt))
+                    best.append((c, alt, c))
         # 行が名詞＋助詞で終わり（述語がまだ無い・〜で単軌を）、組で確かめられない所: 元の名詞が例文に
         # 一度も出ず、一般の文でもはっきり稀で、1打違いの読みの名詞が例文によく出るなら紫（直し先は決めない・2026-11-01 B）
         if not best and cut and here == 0:
@@ -345,7 +481,12 @@ def propose(text, input_method='kana'):
         if not best:
             continue
         best.sort(reverse=True)
-        if len(best) == 1 and best[0][0] >= FIX_PAIR and not one:
+        # 直すのは、すぐ隣の組（near）の回数が FIX_PAIR 以上の時だけ（離れた述語の組だけなら紫まで）。漢字1字の名詞は
+        # IME の語として立つ所（〜の・格助詞の前）で、すぐ隣の組が例文に FIX_PAIR 以上在り、候補が1つなら直す（液から歩いて →
+        # 駅・飴の日 → 雨、2026-12-10 変換ミスの担当: うにのタイピング検査）。CN_PAIR_ONE_FIX=0 で前のまま（1字は紫だけ）
+        one_fix = one and os.environ.get('CN_PAIR_ONE_FIX') != '0' and \
+            (one_no or (i + 1 < len(toks) and toks[i + 1].pos == '助詞' and toks[i + 1].start == t.end))
+        if len(best) == 1 and best[0][2] >= FIX_PAIR and (not one or one_fix):
             marks.append((t.start, t.end, best[0][1]))
         else:
             marks.append((t.start, t.end, None))
@@ -372,7 +513,7 @@ def repair_line(line, result, decided=(), input_method='kana'):
                if o[0] != 'equal']
     odd_now = [tuple(x[:2]) for x in list(result.get('odd_spans') or ()) + list(result.get('unsure_spans') or ())]
     new = done
-    odd_add, details = [], []
+    odd_add, details, cleared = [], [], []
     ops0 = difflib.SequenceMatcher(None, line, done, autojunk=False).get_opcodes()
     for s, e, rep in sorted(marks, reverse=True):
         if any(x < e and s < y for x, y in changed):
@@ -393,11 +534,24 @@ def repair_line(line, result, decided=(), input_method='kana'):
         if rep:
             new = new[:s] + rep + new[e:]
             details.append([done[s:e], rep, '語の組'])
+            # 直した語の中だけに収まる紫（前の段がその語に付けた紫）は、直したので外す。残すと後ろの段がその紫を
+            # 読み直して、直した語を別の語に替える（易に着きます → 駅 → 好きに。2026-12-10 変換ミスの担当）。
+            # CN_PAIR_FIX_CLEARS_ODD=0 で前のまま
+            if os.environ.get('CN_PAIR_FIX_CLEARS_ODD') != '0':
+                cleared.extend(x for x in odd_now if org[0] <= x[0] and x[1] <= org[1])
         elif not any(x < org[1] and org[0] < y for x, y in odd_now):
             odd_add.append(org)
     if not odd_add and new == done:
         return result
     out = dict(result)
+    if cleared:
+        gone = set(cleared)
+        for key in ('odd_spans', 'unsure_spans'):
+            if key in out:
+                out[key] = [x for x in out.get(key) or () if tuple(x[:2]) not in gone]
+        if 'odd_reasons' in out:
+            out['odd_reasons'] = [x for x in out.get('odd_reasons') or () if tuple(x[:2]) not in gone]
+        odd_now = [x for x in odd_now if x not in gone]
     if odd_add:
         out['odd_spans'] = sorted(set(odd_now) | set(odd_add))
         out['odd_reasons'] = list(result.get('odd_reasons') or ()) + [

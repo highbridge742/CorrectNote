@@ -130,6 +130,32 @@ def _splits_fixed_word(done, j1, toks, i1):
             and lone[0].pos != '接頭詞')
 
 
+def _typed_clean(line, i1, i2):
+    """字を抜いた所が、打った漢字と送りがなを含む辞書の3字以上の名詞（箇条書き）にかかり、元の行が読めない語も異様な並びも無く
+    読めるなら、字を抜く直しは正しい文の書き換え（2026-12-06 補正担当、写しアプリの記録入り: 箇条書きして が
+    箇条が来て に読み直され、戻した所に紫が残っていた）。戻して紫も付けない。CN_DROP_AMBIGUITY_TYPED_CLEAN=0 で前のまま"""
+    if os.environ.get('CN_DROP_AMBIGUITY_TYPED_CLEAN') == '0':
+        return False
+    if not any('一' <= c <= '鿿' for c in line[i1:i2]):
+        return False
+    try:
+        import corrector as C
+        import oddness
+        from morphology import tokenize
+        tk = C.make_tokenizer(None)
+        toks = list(tokenize(line))
+        if any(not getattr(t, 'has_reading', True) for t in toks):
+            return False
+        cover = [t for t in toks if t.start < i2 and i1 < t.end]
+        if not any(len(t.surface) >= 3 and t.pos == '名詞' and any('ぁ' <= c <= 'ゖ' for c in t.surface) and any('一' <= c <= '鿿' for c in t.surface)
+                   and t.start < i2 and i1 < t.end and any('一' <= c <= '鿿' for c in line[max(t.start, i1):min(t.end, i2)])
+                   for t in cover):
+            return False
+        return not oddness.is_odd_run(line, tk)
+    except Exception:
+        return False
+
+
 def check(line, result, di=None):
     if not _on() or not isinstance(line, str) or not isinstance(result, dict):
         return result
@@ -177,6 +203,12 @@ def check(line, result, di=None):
     if pair is None:
         return result
     ro, rn = pair
+    if _typed_clean(line, i1, i2):
+        out = dict(result)
+        out.update({'corrected': line, 'changed': False, 'spans': [], 'original_spans': [], 'details': [],
+                    'odd_spans': [], 'odd_reasons': []})
+        out.pop('unsure_spans', None)
+        return out
     alts = {ro[:k] + ro[k + 1:] for k in range(len(ro))} - {rn}
     for alt in sorted(alts):
         if not alt:

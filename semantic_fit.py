@@ -365,6 +365,25 @@ FIX_KNOWN = 600   # これより使われる語は、直し先の組が例文に
 FIX_KNOWN_GAP = 150   # ただし直し先がこれだけ以上よく使われる語（次官 → 時間）なら直す
 
 
+def _prefixed_word(toks, i):
+    """名詞 toks[i] のすぐ前に接頭詞が付き、つないだ形（異＋形態＝異形態）が辞書の語。述語と組むのはつないだ語で、
+    後ろの名詞だけを述語の仲間と比べても書き違いの証にならない（異形態を持つ → 異携帯 にしていた・2026-12-06
+    補正担当、写しのタブの正しい文）。CN_SF_PREFIXED_WORD=0 で前のまま"""
+    if os.environ.get('CN_SF_PREFIXED_WORD') == '0' or i == 0:
+        return False
+    p, t = toks[i - 1], toks[i]
+    if p.pos != '接頭詞' or p.end != t.start:
+        return False
+    w = p.surface + t.surface
+    if _codes(w):
+        return True
+    try:
+        from morphology import dictionary_inflections
+        return bool(dictionary_inflections(w))
+    except Exception:
+        return False
+
+
 def propose(text, input_method='kana'):
     """[(始め, 終わり, 直し先 or None)]。"""
     if not enabled() or not _by_pred():
@@ -375,6 +394,8 @@ def propose(text, input_method='kana'):
     out = []
     for i, t in enumerate(toks):
         if not _noun(t) or not _codes(t.surface):
+            continue
+        if _prefixed_word(toks, i):
             continue
         ctxs = [(c, profile(*c)) for c in _contexts(toks, i)]
         ctxs = [(c, pr) for c, pr in ctxs if pr]
@@ -532,6 +553,13 @@ def _case_marks(toks, input_method):
         here = _rank(t.surface)
         if here < GEN_RARE:
             continue
+        # 元の組が例文に無いことを書き違いの証にするのは、その述語の組の例の名詞が十分多い（ABSENCE_KINDS 種類）時だけ。
+        # 例の少ない述語（正す: 姿勢・誤り・社会 など十種ほど）は、例に無い名詞（市政を正す）もふつうに取るので、
+        # 例に在る同じ読みの語（姿勢）へ替えない。紫だけにしても、後ろの紫を開いて読み直す段が同じ語に替えるので印も付けない
+        # （2026-12-10 正しい文(2)、同音異義語(2) の作り文。CN_SF_CASE_ABSENCE_SIZE=0 で前のまま）
+        if (os.environ.get('CN_SF_CASE_ABSENCE_SIZE') != '0'
+                and _case_kinds(pv[0], pv[1]) < ABSENCE_KINDS):
+            continue
         same, _key = _alternatives(t.surface, _reading(t), input_method)
         # 1字の語（瘡を持つ→傘）は同じ読みの語が多いので、候補の組が FIX_PAIR 回以上在るときだけ
         need = 1 if len(t.surface) >= 2 else FIX_PAIR
@@ -570,6 +598,25 @@ def _case_marks(toks, input_method):
                 out.append((v.start, v.end, next(iter(hit.values()))))
                 break
     return out
+
+
+@lru_cache(maxsize=1)
+def _case_kind_counts():
+    """(格助詞, 述語) ごとの、例文で組になった名詞の種類の数（pair_choice の表と1回の組の表を合わせて）。"""
+    kinds = {}
+    for (p, v), nouns in _by_pred().items():
+        kinds.setdefault((p, v), set()).update(n for n, _c in nouns)
+    for key in _case_pairs():
+        try:
+            p, n, v = key.split('\t')
+        except ValueError:
+            continue
+        kinds.setdefault((p, v), set()).add(n)
+    return {k: len(v) for k, v in kinds.items()}
+
+
+def _case_kinds(p, v):
+    return _case_kind_counts().get((p, v), 0)
 
 
 @lru_cache(maxsize=1)
@@ -765,11 +812,27 @@ def _same_reading_parts(part, reading):
                          if s != part and s and all(_is_kanji(c) for c in s)}))
 
 
+WHOLE_GAP = 100   # 部品を替えた続きの候補が幾つも在るとき、1つに決めるのは一般の文での稀さ（_rank）がこれだけ離れる時
+
+
+def _jm_word(word):
+    """JMdict の名詞の表（分類語彙表に無い語）に1語として在るか（医院長・病院長）。辞書に在る続きは造語ではないので
+    部品を替えない（2026-12-10 正しい文(2)、同音異義語(2) の作り文 医院長に会う→委員長。CN_SF_COMPOUND_JM=0 で前のまま）。"""
+    if os.environ.get('CN_SF_COMPOUND_JM') == '0':
+        return False
+    try:
+        import context_skeleton
+        return word in context_skeleton._jm_nouns()
+    except Exception:
+        return False
+
+
 def _compound_marks(toks):
     """漢字の語の続き（保証機関・私用量・再機動・点字会）が1語として辞書に無く、部品の1つを同じ読みの別の表記に
     替えると1語として在る（保証期間・使用量・再起動・展示会）とき。替え先が1つなら直し、2つ以上なら紫。
     部品は名詞・接頭詞・接尾の漢字の語。1語として在る続きは見ない。"""
     out = []
+    whole_rank = os.environ.get('CN_SF_COMPOUND_WHOLE_RANK') != '0'
     i = 0
     while i < len(toks):
         j = i
@@ -781,7 +844,7 @@ def _compound_marks(toks):
         if len(run) >= 2:
             whole = ''.join(t.surface for t in run)
             # 〜的 はどの名詞にも付いて辞書に載らない語を作る（野性的 は正しいのに 野生的 に替えていた）ので見ない
-            if not _unit(whole) and len(whole) >= 3 and run[-1].surface != '的':
+            if not _unit(whole) and len(whole) >= 3 and run[-1].surface != '的' and not _jm_word(whole):
                 cands = set()
                 for k, t in enumerate(run):
                     # 1字の部品の替え（仕事上→仕事場・後利益→御利益・交換氏→交換子）は正しい続きも崩すので見ない。
@@ -797,13 +860,23 @@ def _compound_marks(toks):
                             and os.environ.get('CN_SF_COMPOUND_TIME_SUFFIX') != '0'):
                         continue
                     for alt in _same_reading_parts(t.surface, _hira(t.reading)):
-                        if len(alt) < 2 or _rank(alt) > _rank(t.surface) + RANK_MARGIN:
+                        if len(alt) < 2:
                             continue
                         new = ''.join(alt if m == k else u.surface for m, u in enumerate(run))
+                        # 部品が珍しくても、替えた続き（城下町）そのものがよく使う語なら候補に入れる（部品の 城下 が
+                        # 浄化 より珍しいので落とし、上下町 にしていた・2026-12-10 正しい文(2)、同音異義語(2) の作り文）
+                        if _rank(alt) > _rank(t.surface) + RANK_MARGIN and not (
+                                whole_rank and _rank(new) <= _rank(whole) - FIX_RANK_GAP):
+                            continue
                         if _unit(new):
                             cands.add(new)
                 if cands:
                     rep = next(iter(cands)) if len(cands) == 1 else None
+                    if rep is None and whole_rank:
+                        # 候補の続きが幾つも在るとき、1つだけがはっきりよく使う語（WHOLE_GAP 以上）なら、それに決める
+                        ranked = sorted((_rank(c), c) for c in cands)
+                        if ranked[1][0] - ranked[0][0] >= WHOLE_GAP:
+                            rep = ranked[0][1]
                     out.append((run[0].start, run[-1].end, rep))
         i = max(j, i + 1)
     return out

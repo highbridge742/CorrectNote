@@ -35,6 +35,18 @@ def _hira(s):
     return ''.join(chr(ord(c) - 0x60) if 'ァ' <= c <= 'ヶ' else c for c in s)
 
 
+def _number_word_head(line, n, a, b):
+    """数字の並び line[n:a] と、すぐ後ろのかなの頭（b より手前まで）を、解析が辞書の1語（1つ・2つ）に読むか。"""
+    try:
+        from morphology import tokenize
+        toks = list(tokenize(line[n:b]))
+    except Exception:
+        return False
+    t = toks[0] if toks else None
+    return bool(t is not None and t.start == 0 and a - n < t.end < b - n
+                and getattr(t, 'has_reading', True) and t.pos == '名詞' and not (t.pos_sub or '').startswith('数'))
+
+
 def fix(line, result):
     if not _on() or not isinstance(line, str) or not isinstance(result, dict):
         return result
@@ -60,6 +72,13 @@ def fix(line, result):
         chunk = line[a:b]
         if N.counter_faces(_hira(chunk)):
             continue                # もう助数詞の読み
+        if os.environ.get('CN_NUMERIC_COUNTER_HEAD') != '0' and (
+                any(N.counter_faces(_hira(chunk[:k])) for k in range(1, len(chunk)))
+                or _number_word_head(line, m.start(), a, b)):
+            # 頭がもう助数詞の読み（1つ＋で）なら、数字の後ろは助数詞が付いていて、残りは後ろに続く付属語。
+            # 全体を1つの助数詞に替えない（2026-12-06 補正担当、写しのタブの正しい文: 1つで が 1粒 になった）。
+            # CN_NUMERIC_COUNTER_HEAD=0 で前のまま
+            continue
         if any('ァ' <= c <= 'ヶ' for c in chunk) and all('ァ' <= c <= 'ヶ' or c == 'ー' for c in chunk):
             try:
                 if any(t.pos == '名詞' and t.surface == chunk and getattr(t, 'has_reading', True) for t in tokenize(chunk)):

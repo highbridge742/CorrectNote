@@ -22,6 +22,9 @@
   (t) 過去の た のすぐ後ろの まで で文が切れる                                  疲れていた｜まで｜、（2026-11-25）
   (l) 名詞のすぐ後ろの接続助詞 ので・のに（な・だ を挟まない）                台所｜ので｜金を（2026-11-07）
   (p) 動詞に付く助動詞が名詞・助詞のすぐ後ろ                                 相談｜た・駆使｜ました（2026-11-07）
+  (ac) 1字の片仮名の名詞と片仮名の名詞の並びで1語でない所（既定オフ）          レ｜トーチ（2026-12-05）
+  (ad) 助動詞の未然形のすぐ後ろの自立の語（未然形には う・ない などが付く）     そう｜だら｜傘（2026-12-05）
+  (x) 平仮名の感動詞のすぐ後ろの て・で・た                                     水江｜おやっ｜て（2026-12-05）
   (k) かなとして続かない小書き（お｜ゃ）・付く先の無い ゛゜（kana_rules.bad_spots の 続き・濁点）  おゃく様・休たん゛
 直し先は決めない（抜く字か打ち違いかは分からない）ので紫だけ。補正が既に直した行・紫のある所は触らない。
 説明書の文669と作った正しい文140で当たり0。切り替え CN_POS_SEQ_ODD=0。
@@ -111,6 +114,7 @@ def _te_suffix(toks, i):
     return not any(str(r[0]).startswith(('名詞,一般', '名詞,副詞可能')) and len(r) > 3 and r[3] != own for r in rows)
 
 
+INTERJ_SPANS = {}   # 行 → (x) の所（ローマ字の紫の読み直しも当てない。行ごとに最後の数行だけ持つ）
 _TE_SUFFIX_SPANS = []   # spots が最後に見つけた (q) の所（mark_line が読み直しを当てない印に使う）
 
 
@@ -183,6 +187,16 @@ def spots(line):
             q = toks[i - 2] if i >= 2 else None
             a = q.start if (q is not None and q.end == p.start and len(q.surface) == 1 and _hira(q.surface)) else p.start
             out.append((a, t.end, f'「も」のすぐ後ろに「{t.surface}」は続きません'))
+        elif (p is not None and p.pos == '感動詞' and _hira(p.surface) and p.end == t.start
+              and ((t.pos == '助詞' and t.surface in ('て', 'で') and (t.pos_sub or '').startswith('接続助詞'))
+                   or (t.pos == '助動詞' and t.surface in _VAUX))
+              and os.environ.get('CN_POS_SEQ_INTERJ_TE') != '0'):
+            # (x) 平仮名の感動詞のすぐ後ろの接続助詞 て・で・動詞に付く助動詞（水江｜おやっ｜て｜いる: 感動詞は活用しないので
+            # て・た は付かない。動詞の打ち違いが感動詞に読めた跡）。2026-12-05 補正担当 bench one_slip-75。CN_POS_SEQ_INTERJ_TE=0 で見ない
+            # 直し先（動詞の打ち違いか、前の助詞の崩れか）は決まらないので、読み直しを当てない（水江おやって → 嫌って にしない）
+            out.append((p.start, t.end, f'「{p.surface}」のすぐ後ろに「{t.surface}」は続きません'))
+            _TE_SUFFIX_SPANS.append((p.start, t.end))
+            INTERJ_SPANS.setdefault(line, set()).add((p.start, t.end))
         elif t.pos == '感動詞' and len(t.surface) == 1 and _hira(t.surface) and not head:
             out.append((t.start, t.end, f'文の途中の「{t.surface}」は前後の語とつながりません'))
         elif (p is not None and p.pos == '助動詞' and p.surface in ('です', 'だ') and p.end == t.start
@@ -190,6 +204,31 @@ def spots(line):
               and t.pos in ('動詞', '形容詞') and (t.pos_sub or '').startswith('自立')
               and not (_hira(t.surface) and t.surface.endswith('っ'))):
             out.append((p.start, t.end, f'「{p.surface}」のすぐ後ろに「{t.surface}」は続きません'))
+    # (ac) 片仮名の名詞が1字の片仮名の名詞と続き、つないでも辞書の1語でない所（レ｜トーチ）: 片仮名の語の中の打ち違いで、
+    # 解析が語を割った跡。2026-12-05 補正担当 bench hand_shift-29（正しい文 8000 行で当たり0）。
+    # 既定オフ（CN_POS_SEQ_KATA_SPLIT=1 で見る）: 写しの全タブで、辞書に無い正しい片仮名の語（技術の語）3行に紫が付いた
+    if os.environ.get('CN_POS_SEQ_KATA_SPLIT') == '1':
+        _kat = lambda x: bool(x) and all('ァ' <= c <= 'ヺ' or c == 'ー' for c in x)
+        for p, t in zip(toks, toks[1:]):
+            if (p.end == t.start and p.pos == '名詞' and t.pos == '名詞' and _kat(p.surface) and _kat(t.surface)
+                    and min(len(p.surface), len(t.surface)) == 1 and p.surface != 'ー' and t.surface != 'ー'):
+                try:
+                    import kana_piece_word
+                    if kana_piece_word._is_word(p.surface + t.surface):
+                        continue
+                except Exception:
+                    continue
+                out.append((p.start, t.end, f'「{p.surface + t.surface}」は語として読めません'))
+    # (ad) 助動詞の未然形（だら・だろ・たら・れ…）のすぐ後ろに自立の名詞・動詞・形容詞・接頭詞（降りそう｜だら｜傘）:
+    # 未然形の後ろには う・ない・れる などしか付かないので、活用の語尾の打ち違いの跡。直し先は決めない。
+    # 2026-12-05 補正担当 bench two_apart-153（正しい文 8000 行で当たり0）。CN_POS_SEQ_AUX_MIZEN=0 で見ない
+    if os.environ.get('CN_POS_SEQ_AUX_MIZEN') != '0':
+        for p, t in zip(toks, toks[1:]):
+            if (p.end == t.start and p.pos == '助動詞' and (getattr(p, 'infl_form', '') or '').startswith('未然')
+                    and (t.pos in ('名詞', '接頭詞') or (t.pos in ('動詞', '形容詞') and (t.pos_sub or '').startswith('自立')))
+                    and not (t.pos_sub or '')[:2] in ('接尾', '非自', '数')
+                    and any(('一' <= c <= '鿿') or ('ぁ' <= c <= 'ヺ') for c in t.surface)):
+                out.append((p.start, t.end, f'「{p.surface}」のすぐ後ろに「{t.surface}」は続きません'))
     # (w) 漢字1字の語のすぐ後ろに、同じ漢字で始まる動詞・形容詞（入｜入れ・見｜見え）: IME で同じ字を2度確定した跡。
     # 重ねた字が1語（人人・時時・代代）なら解析が1語に読むので当たらない。2026-11-29 補正担当・うにのタイピング検査
     # （正しい文 8000 行・誤字の束 692 行で当たり0）。CN_POS_SEQ_DOUBLE_KANJI=0 で見ない
@@ -370,7 +409,11 @@ def spots(line):
                 depth[o] -= 1
             elif os.environ.get('CN_POS_SEQ_CLOSE_BRACKET') != '0' and k > 0 and k + 1 < len(line) \
                     and line[k + 1] not in _STOP and line[k - 1] not in _STOP \
-                    and not any(a <= k < b for a, b, _ in out):
+                    and not any(a <= k < b for a, b, _ in out) \
+                    and not (os.environ.get('CN_POS_SEQ_CLOSE_LISTED') != '0'
+                             and line[k - 1] in '/／・、，,' and line[k + 1] in '/／・、，,'):
+                # 区切り（/・、）に挟まれた閉じ括弧は、記号を並べた一覧の1つ（、/。/）/)）。2026-12-06 補正担当、写しのタブの
+                # 正しい文。CN_POS_SEQ_CLOSE_LISTED=0 で前のまま
                 out.append((k, k + 1, f'「{c}」の前に「{o}」がありません'))
     return out
 
@@ -449,6 +492,8 @@ def mark_line(line, result, dict_index=None, decisions=None):
         return result
     try:
         del _TE_SUFFIX_SPANS[:]
+        if len(INTERJ_SPANS) > 64:
+            INTERJ_SPANS.clear()
         found = spots(line)
     except Exception:
         return result

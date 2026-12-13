@@ -127,13 +127,23 @@ def drop_lone_reasons(result):
     return out
 
 
+def _mazegaki(line, result):
+    # 紫だけの行の交ぜ書きの語（寝ぐせ）を辞書の語にして紫を外す（dict_word_keep.mazegaki_purple）
+    try:
+        import dict_word_keep as _dwk
+        mz = _dwk.mazegaki_purple(line, result)
+        return mz if mz is not None else result
+    except Exception:
+        return result
+
+
 def correct_line(line, store=None, *args, **kwargs):
     result = _orig['correct_line'](line, store, *args, **kwargs)
     try:
         import fixed_still_odd as F
         back = F._still_odd_back(line, result)
         if back is not None:
-            return back
+            return _mazegaki(line, back)
         import os
         tok = None
         occ = kwargs.get('occurrence_readings')
@@ -152,6 +162,7 @@ def correct_line(line, store=None, *args, **kwargs):
         result = back if back is not None else result
     except Exception:
         return result
+    result = _mazegaki(line, result)
     try:
         return drop_lone_reasons(result)
     except Exception:

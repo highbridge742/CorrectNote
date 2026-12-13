@@ -497,6 +497,68 @@ def _familiar(word):
         return False
 
 
+KEEP_RANK = 470   # 元の名詞がこの段以下（よく使う語）なら _more_common_kept で見る（ime_reconvert.COMMON と同じ）
+
+
+def _more_common_kept(old, new):
+    """元の名詞（寿司 459）がよく使う語で、組の表から出た直し先（菓子 498）より身近なら、元の組（寿司を作る）は表に
+    無いだけで普通に言える。直しも紫もしない（2026-12-10 正しい文の紫の担当(2)、作ったふだんの正しい文 ひな祭りに
+    ちらし寿司を作った に紫）。元の語が直し先より珍しい時（社員 431 → 写真 355）は今までどおり。
+    CN_COLLOC_MORE_COMMON_KEEP=0 で前のまま"""
+    import os
+    if os.environ.get('CN_COLLOC_MORE_COMMON_KEEP') == '0' or len(old) < 2 or not new or old == new:
+        # 1字の語（的: 接尾の 的 として段が低く出る）は語の身近さを段で測れないので見ない（誤字の束 的を開ける → 窓）
+        return False
+    try:
+        import ime_reconvert
+        ro, rn = ime_reconvert._rank(old), ime_reconvert._rank(new)
+    except Exception:
+        return False
+    if not (ro <= KEEP_RANK and ro < rn):
+        return False
+    if os.environ.get('CN_COLLOC_MORE_COMMON_CLASS') != '0':
+        # 元の語と直し先の意味の分類（分類語彙表の中項目）が両方分かって重ならない（変身 1.15・返信 1.31）なら、述語と組むのは
+        # 直し先の仲間で、元の語が身近でも組の外。今までどおり直す（2026-12-12 写し比べ 880: 変身願います を直さなくなった。
+        # CN_COLLOC_MORE_COMMON_CLASS=0 で前のまま）
+        try:
+            import semantic_class
+            co = {c[:4] for c in semantic_class.codes(old)}
+            cn = {c[:4] for c in semantic_class.codes(new)}
+            if co and cn and not (co & cn):
+                return False
+        except Exception:
+            pass
+    return True
+
+
+def _written_beside(line, s, e, new):
+    """直し先の漢字の語（橋）を、書き手が同じ行のほかの所で書いている（橋の端を歩く）。同じ読みの別の漢字（端）を
+    すぐそばで使い分けているので、表記の選び違いではない。直しも紫もしない（2026-12-10 正しい文(2)、同音異義語(2) の
+    作り文 橋の端を歩く → 橋の橋 にしていた）。かなの直し（つぇ → て）は見ない。CN_COLLOC_WRITTEN_BESIDE=0 で前のまま"""
+    import os
+    if os.environ.get('CN_COLLOC_WRITTEN_BESIDE') == '0' or not new:
+        return False
+    old = line[s:e]
+    kan = lambda w: bool(w) and all('一' <= c <= '鿿' or c == '々' for c in w)
+    if not (kan(old) and kan(new)) or old == new:
+        return False
+    return new in line[:s] or new in line[e:]
+
+
+def _kango_word(face):
+    """表記が音読みの漢字だけの語（漢語: 習慣・出血）か。2字以上の漢字の語は、どの字も音読みを持てば、解析の読みが
+    訓読みでも（上方: かみがた／じょうほう）漢語の読みも在り得るので漢語の側に数える。"""
+    try:
+        import kana_keep
+        import kanji_onkun as K
+        if kana_keep.is_kango(face, _word_reading(face)):
+            return True
+        return (len(face) >= 2 and all('一' <= c <= '鿿' for c in face)
+                and all(any(K.is_on_reading(c, r) for r in K.readings_of(c)) for c in face))
+    except Exception:
+        return True
+
+
 def _clean_left(toks, i, words):
     """名詞の左が確かな区切りか: 行頭・句読点、身近な語か表の語に付いた助詞、形容詞・動詞の連体の形。
     左に打ち違いの切れ端が残る形（変の＋字・屁か＋字・麻木＋範）では、打ち違いは名詞の外に在りうるので直さない。"""
@@ -860,6 +922,10 @@ def find(line, input_method='kana', guard=()):
             nouns = opts = opts[:1]
         s, e, new, kind, _base = opts[0]
         old = line[s:e]
+        if nouns and _more_common_kept(old, new):
+            continue
+        if _written_beside(line, s, e, new):
+            continue
         # 同じ読みの別の語（賢治する→堅持する）: 打った読みは正しく、IME の表記の選びが文脈に合わない形
         homophone = len(opts) == 1 and kind == 'same'
         known = n.surface in words and (bool(nouns) or v in words)
@@ -919,6 +985,15 @@ def find(line, input_method='kana', guard=()):
             sure = False
         if not sure and nouns and foreign:
             # 元の名詞が組の意味の仲間でないのに、1打隣か同じ読みに組の語が在る: 迷うなら紫（元の語が身近な語でも）
+            if (len(opts) == 1 and opts[0][3] == 'same' and p not in _NOUN_PARTNER and v != 'する'
+                    and __import__('os').environ.get('CN_COLLOC_SAME_FOREIGN') != '0'
+                    and _clean_left(toks, i, words) and not _kango_word(old)):
+                # 漢語（習慣／週間・出血／出欠）は同音の語が多く組の表の狭さで外れるので見ない。和語の名詞だけ
+                # 同じ読みの語（髪／紙）が組の表に在り、元の語は組の意味の仲間でない（髪に書く）: 打った読みは正しく、
+                # IME の表記の選び違い。身近さが同じでも直す（2026-12-06 補正担当、うに 変換タブ: 前は直っていた後戻り）。
+                # CN_COLLOC_SAME_FOREIGN=0 で前のまま
+                out.append((s, e, new, True, reason))
+                continue
             if not _rarer_than_any(old, [x[2] for x in opts]):
                 # ただし元の名詞が一般の文で候補と同じくらい使う語（表記／病気・位置／市）なら、表に組が無いのは
                 # 表の狭さ（技術の語が少ない）で、打ち違いの証にならない。紫も付けない（説明書の正しい文に

@@ -141,6 +141,12 @@ def _suffix_marks(text, odd, placed=()):
                 after = text[j:j + 1]
                 if (after and after in '?？') or (rest1 and not _rest_ok(rest1, after)):
                     continue
+                # 1字が格助詞・係助詞と読め、その後ろがかなでない（明日｜は｜出張）なら、助詞のまま（明日葉 にしない）
+                # （2026-12-10 正しい文の担当、作った正しい文）。CN_KANA_PIECE_PLACED_PARTICLE=0 で前のまま
+                if (not rest1 and os.environ.get('CN_KANA_PIECE_PLACED_PARTICLE') != '0'
+                        and any(u.start == a and u.end == a + 1 and u.pos == '助詞'
+                                and str(u.pos_sub or '').startswith(('格助詞', '係助詞')) for u in toks)):
+                    continue
             # 切れ端の頭・後ろが音の途中（小書き・ん・ー の前で切る）なら見ない（経済｜け｜ん → 経済家 にしない）
             if piece[0] in _SMALL or (a + k < len(text) and text[a + k] in _SMALL + 'んー'):
                 continue

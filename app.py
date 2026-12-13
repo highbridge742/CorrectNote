@@ -691,7 +691,7 @@ APP_TITLE = 'CorrectNote'
 # 「判断に迷った箇所」から**「不自然な文字列」**へ入れ替え（既定オン・
 # 補正が入った範囲には付けない）、**かな書きのアルファベット読みを
 # 英字に直す**（`エフ2 → F2`）、スクロール後の反映（項目48-IZ〜）。
-APP_VERSION = '1.20.1'
+APP_VERSION = '1.20.2'
 
 # 控え（session.json・ime_readings）と語彙の自動保存の間合い（2026-10-20 うにさんの決定で5分）。
 # 以前は打つ手が止まって1.5秒ごとに丸ごと書き直していた。最初の変更から5分後にまとめて1回
@@ -8898,6 +8898,64 @@ class CorrectNoteApp:
         self._quick_sent_flip = 1
         self._refresh_list_button()
 
+    # 送った字の色（quick_sent_a/b）は、箇条書きが送りの切れ目を知る唯一の手がかり。統合表示の自動反映は行を丸ごと
+    # 入れ替えるので、色が行から外れて、箇条書きが切れ目を見失っていた（2026-12-07 うにさん「簡易入力で複数行を何度も
+    # 書き、そのあと本体の箇条書きを押したら、行分けが不完全で、前の簡易入力の末尾に、次の簡易入力の文字が入る箇所が
+    # 複数あった」）。CN_QUICK_SENT_AUTOFIX=0 で前の形（継ぎ目の行も書き換え、色は付け直さない）
+    def _quick_sent_seam_rows(self):
+        """2つの送りの継ぎ目（前の送りの末尾のすぐ後ろに次の送りの頭）がある行。箇条書きで分けるまでは、つないだ字の
+        行なので自動反映で書き換えない（継ぎ目をまたいだ直しは、つないだ字の上の直しになる）。"""
+        if os.environ.get('CN_QUICK_SENT_AUTOFIX') == '0':
+            return set()
+        rows = set()
+        try:
+            for tag, other in (('quick_sent_a', 'quick_sent_b'), ('quick_sent_b', 'quick_sent_a')):
+                for start in self.editor.tag_ranges(tag)[::2]:
+                    index = str(start)
+                    if index.endswith('.0'):
+                        continue            # 行の頭から始まる送り: 行の中に継ぎ目は無い
+                    if other in self.editor.tag_names(f'{index}-1c'):
+                        rows.add(int(index.split('.')[0]))
+        except tk.TclError:
+            pass
+        return rows
+
+    def _quick_sent_spans_of_row(self, row):
+        """その行の送った字の色の区間（色の名前, 始めの桁, 終わりの桁）。"""
+        if os.environ.get('CN_QUICK_SENT_AUTOFIX') == '0':
+            return ()
+        spans = []
+        try:
+            width = len(self.editor.get(f'{row}.0', f'{row}.end'))
+            for tag in ('quick_sent_a', 'quick_sent_b'):
+                ranges = self.editor.tag_ranges(tag)
+                for first, last in zip(ranges[::2], ranges[1::2]):
+                    (r0, c0), (r1, c1) = (tuple(map(int, str(x).split('.'))) for x in (first, last))
+                    if r1 < row or r0 > row:
+                        continue
+                    start = c0 if r0 == row else 0
+                    end = c1 if r1 == row else width
+                    if start < end:
+                        spans.append((tag, start, min(end, width)))
+        except tk.TclError:
+            return ()
+        return spans
+
+    def _restore_quick_sent_spans(self, row, spans, old_text, new_text):
+        """行を書き換えた後に、その行の送った字の色を、書き換えた後の字の対応する所へ付け直す。"""
+        if not spans:
+            return
+        try:
+            for tag in ('quick_sent_a', 'quick_sent_b'):
+                self.editor.tag_remove(tag, f'{row}.0', f'{row}.end')
+            for tag, start, end in spans:
+                first = map_column(old_text, new_text, start)
+                last = len(new_text) if end >= len(old_text) else map_column(old_text, new_text, end)
+                if first < last:
+                    self.editor.tag_add(tag, f'{row}.0+{first}c', f'{row}.0+{last}c')
+        except tk.TclError:
+            _quiet('app.CorrectNoteApp._restore_quick_sent_spans#1')
+
     def _on_editor_typed(self, event=None):
         """
         本体のメモ欄で**直接文字を打った**ら、簡易入力の色を戻す。
@@ -10971,11 +11029,23 @@ class CorrectNoteApp:
         except Exception:
             _quiet('app.CorrectNoteApp._switch_tab#f5_wait')
         self._capture_session()
+        try:        # 離れるタブの補正欄の画を取り（CN_RIGHT_SHOT）、行き先の画か板を、左を入れ替える前に右へ置いて描き終える
+            import split_right_later     # （CN_RIGHT_COVER_EARLY・2026-12-08 うにさん「補正欄が空欄になってから、タブ移動前の文字がまず出る」）
+            split_right_later.leave(self, index)
+        except Exception:
+            _quiet('app.CorrectNoteApp._switch_tab#right_cover')
         # 切り替えた時刻（見えていない行の重い塗りを、続けて切り替えている間は待たせる）
         self._tab_switched_at = time.monotonic()
         self._prev_active = cur         # 裏が先に進める的（項目48-RY）
         sess.active = index
-        self._load_active_tab()
+        try:
+            self._load_active_tab()
+        finally:
+            try:
+                import split_right_later
+                split_right_later.after_load(self)
+            except Exception:
+                _quiet('app.CorrectNoteApp._switch_tab#right_cover_after')
         self._schedule_session_save()
 
     def _close_tab(self, index=None):
@@ -20189,6 +20259,15 @@ class CorrectNoteApp:
             return ({k: v for k, v in now.items() if k not in flags}
                     == {k: v for k, v in painted.items() if k not in flags})
         changed = [i for i, (a, b) in enumerate(zip(visible, previous)) if not same(a, b)]
+        # 補正欄の各行が描いている元の行（_result_sources）が今の本文と違う行が、描き直す行の外にあれば全面で描く（2026-12-07・
+        # うにさん「誤判定」タブ: 行を移した後に右の欄の 15・16 が前の字のまま）。本文の編集を見張る所が描いた姿の控え（_display_state）
+        # を編集に合わせて動かすので、行の数が変わらない移し（切り取り→貼り付け・ドラッグ）の後は控えの上だけ描けている事になり、
+        # 貼った先の行しか描き直さなかった。CN_PANE_SOURCES_CHECK=0 で前の形
+        if os.environ.get('CN_PANE_SOURCES_CHECK') != '0':
+            painted_sources = self._result_sources
+            redraw = set(changed)
+            if any(painted_sources[i] != row.get('original') for i, row in enumerate(visible) if i not in redraw):
+                return False
         if not changed and allow_none and not any(r.get('pending') for r in visible):
             # Nothing to draw: what the end of a pass does besides
             state['results'] = list(visible)
@@ -21364,6 +21443,7 @@ class CorrectNoteApp:
         live = {row: rec for (rec, row) in self._autofix_live_records()}
         n_records = len(live)
         calculation_rows=self._pick_calculation_rows(self.editor)
+        quick_seams = self._quick_sent_seam_rows()
         applied = []
         # 本文は1回だけ読む（この見回りの間は書き換えない・書き換えは下の applied で）。2,000行で行ごとに Tk へ
         # 聞いていた（2026-11-07・統合表示で1行打つたびの止まり）
@@ -21378,6 +21458,7 @@ class CorrectNoteApp:
         for (i, result) in enumerate(self.line_results):
             row = i + 1
             if row in calculation_rows:continue
+            if row in quick_seams:continue      # 2つの送りの継ぎ目がある行は、箇条書きで分けるまで書き換えない（_quick_sent_seam_rows）
             if getattr(self,'_reinput',None) is not None and self._reinput.keeps_row(row):continue     # 再入力変換の範囲の行は、終わるまで書き換えない
             if result.get('pending'):
                 continue
@@ -21463,10 +21544,12 @@ class CorrectNoteApp:
                     _was = self._typed_ranges_of_row(row)
                     _old = self.editor.get(f'{row}.0', f'{row}.end')
                     pick_marks=self._pick_marks_after_row_change(self.editor,row,_old,text)
+                    sent_spans = self._quick_sent_spans_of_row(row)
                     self.editor.delete(f'{row}.0', f'{row}.end')
                     self.editor.insert(f'{row}.0', text)
                     for name,index in pick_marks.items():self.editor.mark_set(name,index)
                     self._restore_typed_ranges(row, _was, _old, text)
+                    self._restore_quick_sent_spans(row, sent_spans, _old, text)
                     if rec is not None:
                         if text == src_line:
                             self._autofix_drop(rec)
@@ -23594,6 +23677,12 @@ class CorrectNoteApp:
         return self._overview_enter(event, widget)
 
     def _on_editor_release(self, event):
+        # 長押し・掴みの診断（drag_move.check_release・開発の PC で drag_diag.enable の印がある時だけ・R-20261206-01）
+        try:
+            import drag_move
+            drag_move.check_release(self, self.editor, event)
+        except Exception:
+            _quiet('app.CorrectNoteApp._on_editor_release#diag')
         # カーソルが動いただけでも、終端の罫線は出し入れが要る
         # （項目48-IM。打鍵は `_on_change` が拾うが、クリックは
         # こちらでしか拾えない）。

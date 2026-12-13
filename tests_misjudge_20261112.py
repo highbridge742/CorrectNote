@@ -717,7 +717,7 @@ class KanaLineVerbAndPurple(unittest.TestCase):
             # かなの名詞を漢字（水）に置いた文で費用の窓が消えるなら紫は付けない（2026-11-30 batch781）。前の形は
             # CN_FSO_KANA_NOUN=0 で見る
             got = F._mark('みずをのむ。', {'corrected': 'みずを飲む。', 'odd_spans': []})
-            with _Env(CN_FSO_KANA_NOUN='0'):
+            with _Env(CN_FSO_KANA_NOUN='0', CN_FSO_KANA_LINE_SAME_READING='0'):
                 got0 = F._mark('みずをのむ。', {'corrected': 'みずを飲む。', 'odd_spans': []})
             self.assertTrue(got0.get('odd_spans'))
             if F.still_odd('水を飲む。') is None:

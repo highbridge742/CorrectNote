@@ -2340,6 +2340,12 @@ def find_miskeyed_acronym(line, store):
             continue
         word = m.group(0)
         key = word.lower()
+        # 行にほかの英字の語が2つ以上ある所（出典の並び CiNii · J-STAGE · NDL）は、知らない大文字の並びも名前の
+        # ことが多い。直さない（2026-12-06 補正担当、写しのタブの正しい文で NDL → NFL）。CN_ACRONYM_AMONG_LATIN=0 で前のまま
+        if __import__('os').environ.get('CN_ACRONYM_AMONG_LATIN') != '0':
+            import re as _re2
+            if len([x for x in _re2.finditer(r'[A-Za-z]{2,}', line) if not (x.start() == s and x.end() == e)]) >= 2:
+                continue
         if word in _ACRONYM_SEED or key in seeds \
                 or _english_count(store, key) >= 1 or _known_english_short(key) or word in _ISO3166:
             continue        # 知っている綴りは正しい。触らない
