@@ -21498,6 +21498,15 @@ class CorrectNoteApp:
                 continue
             if now != original:
                 continue
+            # 自動反映を戻した字（Ctrl+Z・_autofix_decline）の行は、打った印があっても掛け直さない（2026-12-13 うにさん「統合
+            # モードで、自動補正された際にUndoすると、元に戻るがまた自動補正され、Undoを繰り返しても戻れない」）。前は断った字を
+            # 打っていない行の時だけ見ていて、戻した字・やり直した字に影との違いから「打った」印が付くと、また書き換えていた。
+            # 行を打ち直して字が変われば外れる。CN_AUTOFIX_DECLINED_TYPED=0 で前の形
+            if os.environ.get('CN_AUTOFIX_DECLINED_TYPED') != '0':
+                if declined is None:
+                    declined = self._autofix_declined_rows()
+                if now in declined:
+                    continue
             # 「打った」印の無い行は、印を引き直すまでもなく空（_typed_ranges_of_row が行ごとに文書全体の印を引いていた）
             self._typed_rows_hint = typed_rows
             try:
@@ -29839,6 +29848,66 @@ class CorrectNoteApp:
             cache = self._dropdown_cache = DropdownCache()
         return cache.get(self._dropdown_cache_key(pane, widget, row, unit, near, extra), compute)
 
+    def _typed_reading_of_unit(self, row, unit):
+        """語がまるごと打った確定の記録（IME の確定・再入力変換の変換）に入っていれば、その読み（平仮名）。無ければ None。
+        再入力変換が開くのと同じ読み（reinput.ReInput._committed: 打鍵の読み → IME の読み）。"""
+        owner = getattr(self, '_reinput', None)
+        text = unit.get('text') or ''
+        if owner is None or not text or unit.get('kind') == 'range':
+            return None
+        try:
+            found = owner._committed(int(row), int(unit['start']), text)
+        except Exception:
+            return None
+        at, out = 0, []
+        for start, end, reading in found or ():
+            if start != at or not reading:
+                return None
+            out.append(reading)
+            at = end
+        if at != len(text) or not out:
+            return None
+        from kana_text import katakana_to_hiragana
+        got = katakana_to_hiragana(''.join(out))
+        return got if got and all('ぁ' <= ch <= 'ゟ' or ch == 'ー' for ch in got) else None
+
+    def _typed_kana_cands(self, row, unit, cands):
+        """再変換の候補一覧の「かな表記」を、打った読みで出す（2026-12-13 うにさん「再入力変換で平仮名の並びが分かって
+        いるのに、再変換でかな表記を見ると、別の読み方が出る。」）。前は解析の語の読み（unit['reading']・形態素の読み）から
+        かなを作っていて、打った読み（再入力変換が開く読み）と違う読みが出た。語がまるごと確定の記録に入っている時だけ、
+        かな表記をその読みの平仮名・片仮名にする（違う読みのかなは出さない）。記録の無い語は今まで通り。
+        CN_RECONVERT_TYPED_KANA=0 で前の形"""
+        if os.environ.get('CN_RECONVERT_TYPED_KANA') == '0':
+            return cands
+        typed = self._typed_reading_of_unit(row, unit)
+        if typed is None:
+            return cands
+        katakana = ''.join(chr(ord(ch) + 0x60) if 'ぁ' <= ch <= 'ゖ' else ch for ch in typed)
+        kana = [{'surface': typed, 'reading': typed, 'kind': 'kana'},
+                {'surface': katakana, 'reading': typed, 'kind': 'kana'}]
+        return [c for c in cands if c.get('kind') != 'kana'] + kana
+
+    def _typed_kana_cands_result(self, row, unit, cands):
+        """補正欄の語の候補一覧（分割表示・_open_dropdown）のかな表記も、打った読みで出す（2026-12-13 13:31Z うにさん
+        「入れてください」・本文の候補一覧の _typed_kana_cands と同じ）。補正欄の語を本文の行の位置へ写し（map_column）、
+        本文のその範囲の字が補正欄の語と同じ（補正で字が変わっていない）時だけ、本文の打った記録の読みを使う。
+        字が変わった語・写せない語は今まで通り。CN_RECONVERT_TYPED_KANA=0 で前の形"""
+        if os.environ.get('CN_RECONVERT_TYPED_KANA') == '0':
+            return cands
+        text = unit.get('text') or ''
+        if not text or unit.get('kind') == 'range':
+            return cands
+        try:
+            shown = self.result_view.get(f'{row}.0', f'{row}.end')
+            source = self.editor.get(f'{row}.0', f'{row}.end')
+            start = map_column(shown, source, unit['start'], edge='start')
+            end = map_column(shown, source, unit['end'], edge='end')
+        except Exception:
+            return cands
+        if not 0 <= start < end <= len(source) or source[start:end] != text:
+            return cands
+        return self._typed_kana_cands(row, dict(unit, start=start, end=end), cands)
+
     def _editor_dropdown_items(self, row, unit, units_in_row=None):
         """
         メモ欄の候補一覧の**中身**を組み立てる（開かずに）。
@@ -29922,6 +29991,7 @@ class CorrectNoteApp:
             cands = symbol_candidates(unit['text']) + cands
             return cands
         cands = self._cached_dropdown_part('editor', self.editor, row, unit, near, _candidates)
+        cands = self._typed_kana_cands(row, unit, cands)
 
         items = [(f'「{unit["text"]}」', None)]
 
@@ -30765,6 +30835,7 @@ class CorrectNoteApp:
             cands = symbol_candidates(unit['text']) + cands
             return cands
         cands = self._cached_dropdown_part('result', self.result_view, row, unit, near, _candidates)
+        cands = self._typed_kana_cands_result(row, unit, cands)
 
         items = []   # (表示する文字列, 選んだときに実行する関数 or None)
 
